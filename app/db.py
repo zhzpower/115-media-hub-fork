@@ -511,6 +511,112 @@ def ensure_db() -> None:
                 )
                 """
             )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cross_copy_jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL DEFAULT '',
+                    source_provider TEXT NOT NULL DEFAULT '',
+                    target_provider TEXT NOT NULL DEFAULT '',
+                    source_file_id TEXT NOT NULL DEFAULT '',
+                    source_mode TEXT NOT NULL DEFAULT 'save_first',
+                    source_share_url TEXT NOT NULL DEFAULT '',
+                    target_dir_id TEXT NOT NULL DEFAULT '',
+                    target_savepath TEXT NOT NULL DEFAULT '',
+                    source_path TEXT NOT NULL DEFAULT '',
+                    target_path TEXT NOT NULL DEFAULT '',
+                    filename TEXT NOT NULL DEFAULT '',
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    status_detail TEXT NOT NULL DEFAULT '',
+                    progress_percent INTEGER NOT NULL DEFAULT 0,
+                    phase TEXT NOT NULL DEFAULT '',
+                    result_json TEXT NOT NULL DEFAULT '{}',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    retry_count INTEGER NOT NULL DEFAULT 0,
+                    origin TEXT NOT NULL DEFAULT 'manual',
+                    origin_ref TEXT NOT NULL DEFAULT '',
+                    source_is_dir INTEGER NOT NULL DEFAULT 0,
+                    resume_json TEXT NOT NULL DEFAULT '{}',
+                    organize_state TEXT NOT NULL DEFAULT '',
+                    organize_detail TEXT NOT NULL DEFAULT '',
+                    progress_state TEXT NOT NULL DEFAULT '',
+                    progress_detail TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    started_at TEXT NOT NULL DEFAULT '',
+                    finished_at TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cross_copy_jobs_status ON cross_copy_jobs(status)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cross_copy_jobs_created_at ON cross_copy_jobs(created_at DESC)"
+            )
+            # 文件哈希备忘录：跨盘复制算出来的 SHA1 沉淀下来，下次秒传直接复用
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS media_hash_cache (
+                    provider TEXT NOT NULL,
+                    file_id TEXT NOT NULL,
+                    size INTEGER NOT NULL DEFAULT 0,
+                    sha1 TEXT NOT NULL DEFAULT '',
+                    updated_ts REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (provider, file_id)
+                )
+                """
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_hash_cache_updated_ts ON media_hash_cache(updated_ts)"
+            )
+            cursor.execute("PRAGMA table_info(cross_copy_jobs)")
+            cross_copy_job_columns = {str(row[1]) for row in cursor.fetchall()}
+            if "source_share_url" not in cross_copy_job_columns:
+                cursor.execute("ALTER TABLE cross_copy_jobs ADD COLUMN source_share_url TEXT NOT NULL DEFAULT ''")
+            if "source_path" not in cross_copy_job_columns:
+                cursor.execute("ALTER TABLE cross_copy_jobs ADD COLUMN source_path TEXT NOT NULL DEFAULT ''")
+            if "target_path" not in cross_copy_job_columns:
+                cursor.execute("ALTER TABLE cross_copy_jobs ADD COLUMN target_path TEXT NOT NULL DEFAULT ''")
+            if "source_is_dir" not in cross_copy_job_columns:
+                # 0 = 复制单个文件，1 = 复制整个文件夹（一个任务一个文件夹）
+                cursor.execute(
+                    "ALTER TABLE cross_copy_jobs ADD COLUMN source_is_dir INTEGER NOT NULL DEFAULT 0"
+                )
+            if "resume_json" not in cross_copy_job_columns:
+                # 断点续传状态（temp_path/size/sha1/md5/downloaded_bytes/upload），
+                # 任务失败/取消/重启后继承本地已下载数据与 115 上传会话；'{}' = 无断点
+                cursor.execute(
+                    "ALTER TABLE cross_copy_jobs ADD COLUMN resume_json TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "organize_state" not in cross_copy_job_columns:
+                # 补源入库后整理状态：'' 不涉及 / pending 待整理 / running 整理中 /
+                # done 已改名 / skipped 按开关不需要 / failed 整理失败（文件保持原名）
+                cursor.execute(
+                    "ALTER TABLE cross_copy_jobs ADD COLUMN organize_state TEXT NOT NULL DEFAULT ''"
+                )
+            if "organize_detail" not in cross_copy_job_columns:
+                cursor.execute(
+                    "ALTER TABLE cross_copy_jobs ADD COLUMN organize_detail TEXT NOT NULL DEFAULT ''"
+                )
+            if "progress_state" not in cross_copy_job_columns:
+                # 补源落地后「回写订阅任务进度」的状态：'' 不涉及 / pending 待回写 /
+                # running 回写中 / done 已回写 / skipped 无需回写 / failed 回写失败
+                cursor.execute(
+                    "ALTER TABLE cross_copy_jobs ADD COLUMN progress_state TEXT NOT NULL DEFAULT ''"
+                )
+            if "progress_detail" not in cross_copy_job_columns:
+                cursor.execute(
+                    "ALTER TABLE cross_copy_jobs ADD COLUMN progress_detail TEXT NOT NULL DEFAULT ''"
+                )
+            # 索引必须放在补列之后：老库这张表还没有 organize_state 时不能建
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cross_copy_jobs_organize ON cross_copy_jobs(organize_state)"
+            )
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cross_copy_jobs_progress ON cross_copy_jobs(progress_state)"
+            )
             cursor.execute("PRAGMA table_info(local_files)")
             local_file_columns = {str(row[1]) for row in cursor.fetchall()}
             if "scan_token" not in local_file_columns:

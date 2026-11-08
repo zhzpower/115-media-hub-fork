@@ -2,11 +2,28 @@ export async function ensureTabData(context) {
     context.moduleVisitState.settings = true;
     initSettingsSectionNav();
     refreshSettingsSectionSummaries();
+    await loadStorageTempDir({ silent: true });
 }
 
 let latestCookieHealthState = {};
 let latestSettingsSensitiveMeta = {};
 const cookieHealthBusyProviders = new Set();
+
+// 本地暂存目录（跨盘复制）的最近一次读取结果，供当前目录卡片和分区摘要共用
+let latestStorageState = {
+    dir: '',
+    isDefault: true,
+    defaultDir: '',
+    probe: null,
+    tier: 'unknown',
+    warning: '',
+    candidates: [],
+    scanSupported: true,
+    containerLayer: null,
+    // 候选列表里当前选中的目录（未保存），保存时提交它
+    pendingPath: '',
+};
+let storageActionBusy = false;
 
 const SETTINGS_OPEN_SECTION_STORAGE_KEY = 'settings-open-section';
 const SETTINGS_OPEN_SECTION_ALL = 'all';
@@ -159,13 +176,22 @@ function buildSettingsSectionSummary(key) {
         }
         case 'notify': {
             const channel = settingsValue('notify_channel') === 'wecom_app' ? '企业微信应用' : '企业微信群机器人';
-            const switches = ['notify_push_enabled', 'notify_monitor_enabled'].filter(id => settingsChecked(id)).length;
-            return `${channel} · ${switches}/2 个推送开关`;
+            const switches = ['notify_push_enabled', 'notify_monitor_enabled', 'cross_copy_notify_subscription', 'cross_copy_notify_manual'].filter(id => settingsChecked(id)).length;
+            return `${channel} · ${switches}/4 个推送开关`;
         }
         case 'security': {
             const account = settingsValue('username') ? '账号已填' : '账号未填';
             const secretConfigured = !!settingsValue('webhook_secret') || !!latestSettingsSensitiveMeta.webhook_secret;
-            return `${account} · ${secretConfigured ? '签名密钥已配置' : '签名密钥未配置'}`;
+            const servarrConfigured = !!settingsValue('servarr_api_key') || !!latestSettingsSensitiveMeta.servarr_api_key;
+            return `${account} · ${secretConfigured ? '签名密钥已配置' : '签名密钥未配置'}${servarrConfigured ? ' · 点播接口已开启' : ''}`;
+        }
+        case 'storage': {
+            const dir = String(latestStorageState.dir || '').trim();
+            if (!dir) return '读取中…';
+            const probe = latestStorageState.probe;
+            if (!probe?.ok) return '暂存目录不可用';
+            const free = formatStorageBytes(probe.free_bytes);
+            return latestStorageState.isDefault ? `默认目录 · 剩余 ${free}` : `自定义目录 · 剩余 ${free}`;
         }
         case 'filter':
             return `复合词 ${settingsLineCount('scraper_noise_phrases')} 条 · 独立词 ${settingsLineCount('scraper_standalone_noise_words')} 条`;
@@ -411,10 +437,15 @@ function collectSettingsPayload({
         'pansou_src',
         'pansou_channels',
         'pansou_plugins',
+        'cross_copy_staging_retention_days',
         'extensions',
         'username',
         'password',
-        'webhook_secret'
+        'webhook_secret',
+        'servarr_api_key',
+        'servarr_default_savepath',
+        'servarr_movie_savepath',
+        'servarr_tv_savepath'
     ];
     const sensitiveFieldSet = new Set(Array.isArray(sensitiveSettingFields) ? sensitiveSettingFields : []);
     standardIds.forEach((id) => {
@@ -431,9 +462,12 @@ function collectSettingsPayload({
     cfg.tg_proxy_enabled = !!document.getElementById('tg_proxy_enabled')?.checked;
     cfg.notify_push_enabled = !!document.getElementById('notify_push_enabled')?.checked;
     cfg.notify_monitor_enabled = !!document.getElementById('notify_monitor_enabled')?.checked;
+    cfg.cross_copy_notify_subscription = !!document.getElementById('cross_copy_notify_subscription')?.checked;
+    cfg.cross_copy_notify_manual = !!document.getElementById('cross_copy_notify_manual')?.checked;
     cfg.tmdb_enabled = !!document.getElementById('tmdb_enabled')?.checked;
     cfg.ai_match_enabled = !!document.getElementById('ai_match_enabled')?.checked;
     cfg.pansou_enabled = !!document.getElementById('pansou_enabled')?.checked;
+    cfg.subscription_magnet_offline_fallback = !!document.getElementById('subscription_magnet_offline_fallback')?.checked;
     cfg.resource_favorite_dirs = collectResourceFavoriteDirs();
     cfg.scraper_noise_phrases = parseKeywordLines(document.getElementById('scraper_noise_phrases')?.value);
     cfg.scraper_standalone_noise_words = parseKeywordLines(document.getElementById('scraper_standalone_noise_words')?.value);
@@ -1034,6 +1068,17 @@ export function generateWebhookSecret({ showToast } = {}) {
     }
 }
 
+export function generateServarrApiKey({ showToast } = {}) {
+    const input = document.getElementById('servarr_api_key');
+    if (!input) return;
+    input.value = randomAlphaNumericSecret(32);
+    input.focus();
+    input.select();
+    if (typeof showToast === 'function') {
+        showToast('已生成随机密钥，请记得点击“保存全部配置”', { tone: 'success', duration: 3000, placement: 'top-center' });
+    }
+}
+
 export function renderProviderAuthBlocks(cfg, sensitiveMeta) {
     const container = document.getElementById('settings-provider-auth-container');
     if (!container) return;
@@ -1567,6 +1612,292 @@ export function renderMagnetProviderSetting(cfg) {
     `;
 }
 
+/* ---------------- 本地暂存目录（跨盘复制） ---------------- */
+
+function formatStorageBytes(bytes) {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value <= 0) return '未知';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+    let size = value;
+    let index = 0;
+    while (size >= 1024 && index < units.length - 1) {
+        size /= 1024;
+        index += 1;
+    }
+    if (index <= 1) return `${Math.round(size)} ${units[index]}`;
+    return `${size.toFixed(1)} ${units[index]}`;
+}
+
+function storageToast(message, tone = 'info', duration = 2800) {
+    if (typeof window.showToast === 'function') {
+        window.showToast(message, { tone, duration, placement: 'top-center' });
+    }
+}
+
+function renderStorageFormStatus(message, tone = 'info') {
+    const el = document.getElementById('settings-storage-form-status');
+    if (!el) return;
+    const text = String(message || '').trim();
+    if (!text) {
+        el.className = 'settings-storage-status';
+        el.hidden = true;
+        el.textContent = '';
+        return;
+    }
+    el.hidden = false;
+    el.className = tone === 'error'
+        ? 'settings-storage-status is-bad'
+        : (tone === 'success' ? 'settings-storage-status is-ok' : 'settings-storage-status');
+    el.textContent = text;
+}
+
+function storageProbeMetaText(probe) {
+    if (!probe) return '正在读取目录状态…';
+    if (!probe.exists) return probe.error || '目录不存在（需先在宿主机挂载进容器）';
+    if (!probe.writable) return probe.error || '目录不可写';
+    if (!probe.ok) return probe.error || '目录不可用';
+    return `可用 · 剩余 ${formatStorageBytes(probe.free_bytes)} / 共 ${formatStorageBytes(probe.total_bytes)}`;
+}
+
+// 接口返回统一装配到 latestStorageState；keepPending=true 保留用户尚未保存的选择
+function applyStorageStatePayload(data, { keepPending = true } = {}) {
+    const previousPending = keepPending ? String(latestStorageState.pendingPath || '').trim() : '';
+    latestStorageState = {
+        dir: String(data?.dir || '').trim(),
+        isDefault: !!data?.is_default,
+        defaultDir: String(data?.default_dir || latestStorageState.defaultDir || '').trim(),
+        probe: data?.probe || null,
+        tier: String(data?.tier || 'unknown'),
+        warning: String(data?.warning || ''),
+        candidates: Array.isArray(data?.candidates) ? data.candidates : [],
+        scanSupported: data?.scan_supported !== false,
+        containerLayer: data?.container_layer || null,
+        pendingPath: previousPending,
+    };
+}
+
+// 渲染容器里扫出来的候选目录：点一个选中，保存时提交
+function renderStorageCandidates() {
+    const box = document.getElementById('settings-storage-candidates');
+    if (!box) return;
+    const list = Array.isArray(latestStorageState.candidates) ? latestStorageState.candidates : [];
+    if (!latestStorageState.scanSupported) {
+        box.innerHTML = '<div class="settings-storage-empty">这个环境读不到容器挂载信息，只能用下面的方式手动填路径。</div>';
+        return;
+    }
+    if (!list.length) {
+        box.innerHTML = '<div class="settings-storage-empty">没扫到可用目录。刚挂载了新盘的话，重建容器后再点「重新扫描」。</div>';
+        return;
+    }
+    const selected = String(latestStorageState.pendingPath || latestStorageState.dir || '').trim();
+    box.innerHTML = list.map((item) => {
+        const path = String(item?.path || '');
+        const ok = item?.ok !== false;
+        const isSelected = path === selected;
+        const badges = [];
+        if (item?.is_default) badges.push('<span class="settings-storage-badge is-default">默认</span>');
+        if (item?.note === '当前正在使用的目录') badges.push('<span class="settings-storage-badge">正在使用</span>');
+        if (item?.fs_type) badges.push(`<span class="settings-storage-badge">${escapeHtml(item.fs_type)}</span>`);
+        const metaText = ok
+            ? `剩余 ${formatStorageBytes(item?.free_bytes)} / 共 ${formatStorageBytes(item?.total_bytes)}`
+            : (item?.error || '不可用');
+        const noteText = item?.note && item.note !== '当前正在使用的目录' ? item.note : '';
+        return `<button type="button" class="settings-storage-candidate${isSelected ? ' is-selected' : ''}${ok ? '' : ' is-bad'}"`
+            + ` data-storage-path="${escapeHtml(path)}" onclick="selectStorageCandidate(this.dataset.storagePath)"${ok ? '' : ' disabled'}>`
+            + '<div class="settings-storage-candidate-head">'
+            + `<span class="settings-storage-candidate-path">${escapeHtml(path)}</span>${badges.join('')}`
+            + '</div>'
+            + `<div class="settings-storage-candidate-meta">${escapeHtml(metaText)}</div>`
+            + (noteText ? `<div class="settings-storage-candidate-note">${escapeHtml(noteText)}</div>` : '')
+            + '</button>';
+    }).join('');
+}
+
+export function selectStorageCandidate(path) {
+    const value = String(path || '').trim();
+    if (!value) return;
+    latestStorageState.pendingPath = value;
+    renderStorageCandidates();
+    renderStorageFormStatus(`已选中 ${value}，点「保存」生效`, 'info');
+}
+
+function renderStorageTempDir() {
+    const pathEl = document.querySelector('#settings-storage-current .settings-storage-dir-path');
+    const metaEl = document.querySelector('#settings-storage-current .settings-storage-meta');
+    const resetBtn = document.getElementById('settings-storage-reset');
+    const warningEl = document.getElementById('settings-storage-warning');
+    const dir = String(latestStorageState.dir || '').trim();
+    if (pathEl) pathEl.textContent = dir || '读取中…';
+    if (metaEl) {
+        const text = storageProbeMetaText(latestStorageState.probe);
+        metaEl.textContent = text;
+        metaEl.className = latestStorageState.probe?.ok
+            ? 'settings-storage-meta'
+            : 'settings-storage-meta is-bad';
+    }
+    if (warningEl) {
+        const warning = String(latestStorageState.warning || '').trim();
+        warningEl.hidden = !warning;
+        warningEl.textContent = warning;
+    }
+    if (resetBtn) resetBtn.classList.toggle('hidden', !!latestStorageState.isDefault);
+    refreshSettingsSectionSummaries();
+}
+
+export async function loadStorageTempDir({ silent = false } = {}) {
+    const currentEl = document.getElementById('settings-storage-current');
+    if (!currentEl) return false;
+    try {
+        const data = await window.MediaHubApi.getJson('/storage/temp-dir');
+        applyStorageStatePayload(data, { keepPending: true });
+        renderStorageTempDir();
+        renderStorageCandidates();
+        return true;
+    } catch (error) {
+        latestStorageState = {
+            dir: '', isDefault: true, defaultDir: '', probe: null,
+            tier: 'unknown', warning: '', candidates: [], scanSupported: true,
+            containerLayer: null, pendingPath: '',
+        };
+        const pathEl = currentEl.querySelector('.settings-storage-dir-path');
+        const metaEl = currentEl.querySelector('.settings-storage-meta');
+        const warningEl = document.getElementById('settings-storage-warning');
+        if (pathEl) pathEl.textContent = '读取失败';
+        if (metaEl) {
+            metaEl.textContent = String(error?.message || '请稍后重试');
+            metaEl.className = 'settings-storage-meta is-bad';
+        }
+        if (warningEl) {
+            warningEl.hidden = true;
+            warningEl.textContent = '';
+        }
+        renderStorageCandidates();
+        if (!silent) storageToast('读取暂存目录失败：' + (error?.message || '请稍后重试'), 'error');
+        return false;
+    }
+}
+
+export function toggleStorageTempDirForm() {
+    const card = document.getElementById('settings-storage-form-card');
+    const input = document.getElementById('settings-storage-dir-input');
+    if (!card) return;
+    const willShow = card.hidden;
+    card.hidden = !willShow;
+    if (willShow) {
+        // 展开时清掉上次未保存的选择，默认落在当前目录上
+        latestStorageState.pendingPath = String(latestStorageState.dir || '').trim();
+        renderStorageCandidates();
+        if (input && !String(input.value || '').trim()) {
+            input.value = String(latestStorageState.dir || '').trim();
+        }
+        if (!latestStorageState.candidates.length) loadStorageTempDir({ silent: true });
+    }
+    if (!willShow) renderStorageFormStatus('');
+}
+
+// 提交一个具体路径；createMissing=true 允许在已挂载的盘里自动建子目录
+async function submitStorageDir(path, { createMissing = true } = {}) {
+    const target = String(path || '').trim();
+    if (!target) {
+        renderStorageFormStatus('请先选一个目录，或者手动填容器内的路径', 'error');
+        return false;
+    }
+    if (!target.startsWith('/')) {
+        renderStorageFormStatus('路径要以 / 开头，填容器内的绝对路径（不是宿主机路径）', 'error');
+        return false;
+    }
+    storageActionBusy = true;
+    renderStorageFormStatus('正在检查目录是否存在、能不能写、还剩多少空间...', 'info');
+    try {
+        const data = await window.MediaHubApi.postJson('/storage/temp-dir', { path: target, create: createMissing });
+        applyStorageStatePayload(data, { keepPending: false });
+        renderStorageTempDir();
+        renderStorageCandidates();
+        const warning = String(data?.warning || '').trim();
+        if (warning) {
+            // 存下来了但有风险（落在容器临时层），卡片留着让用户看见提示
+            renderStorageFormStatus('已保存。' + warning, 'error');
+            return true;
+        }
+        const card = document.getElementById('settings-storage-form-card');
+        if (card) card.hidden = true;
+        renderStorageFormStatus('');
+        storageToast('暂存目录已保存', 'success');
+        return true;
+    } catch (error) {
+        const message = String(error?.payload?.msg || error?.message || '请稍后重试');
+        renderStorageFormStatus('保存失败：' + message, 'error');
+        return false;
+    } finally {
+        storageActionBusy = false;
+    }
+}
+
+// 保存当前选中的候选目录
+export async function saveStorageTempDir() {
+    if (storageActionBusy) return;
+    const target = String(latestStorageState.pendingPath || latestStorageState.dir || '').trim();
+    if (!target) {
+        renderStorageFormStatus('请先从上面选一个目录', 'error');
+        return;
+    }
+    await submitStorageDir(target);
+}
+
+// 保存手动填写的路径（扫描不到时的兜底）
+export async function saveStorageTempDirFromInput() {
+    if (storageActionBusy) return;
+    const input = document.getElementById('settings-storage-dir-input');
+    await submitStorageDir(String(input?.value || '').trim());
+}
+
+// 重新扫描挂载点（挂载新盘并重建容器后用）
+export async function rescanStorageCandidates() {
+    if (storageActionBusy) return;
+    renderStorageFormStatus('正在重新扫描容器里的目录…', 'info');
+    const ok = await loadStorageTempDir({ silent: true });
+    renderStorageFormStatus(
+        ok ? '已重新扫描，看到新挂载的盘再点一下选中' : '扫描失败，请稍后重试',
+        ok ? 'info' : 'error'
+    );
+}
+
+export async function resetStorageTempDir() {
+    if (storageActionBusy) return;
+    let confirmed = false;
+    if (typeof window.showAppConfirm === 'function') {
+        try {
+            confirmed = await window.showAppConfirm(
+                '确定恢复默认目录吗？跨盘复制的临时文件会改回 config 卷下的 cross_copy_tmp。',
+                { title: '恢复默认目录', confirmText: '恢复默认' }
+            );
+        } catch (_) {
+            confirmed = false;
+        }
+    }
+    if (!confirmed) return;
+    storageActionBusy = true;
+    try {
+        const data = await window.MediaHubApi.postJson('/storage/temp-dir', { path: '' });
+        applyStorageStatePayload(data, { keepPending: false });
+        renderStorageTempDir();
+        renderStorageCandidates();
+        const card = document.getElementById('settings-storage-form-card');
+        if (card) card.hidden = true;
+        renderStorageFormStatus('');
+        storageToast('已恢复默认目录', 'success');
+    } catch (error) {
+        storageToast('恢复默认失败：' + (error?.message || '请稍后重试'), 'error');
+    } finally {
+        storageActionBusy = false;
+    }
+}
+
+export async function reloadStorageTempDir() {
+    const ok = await loadStorageTempDir({ silent: true });
+    storageToast(ok ? '暂存目录状态已刷新' : '刷新失败，请稍后重试', ok ? 'success' : 'error');
+}
+
 export async function saveSettings({
     sensitiveSettingFields = [],
     getSensitiveConfigMeta,
@@ -1886,6 +2217,14 @@ if (typeof window !== 'undefined') {
     window.bindAliyunCode = bindAliyunCode;
     window.copyProviderCredential = copyProviderCredential;
     window.renderCookieHealthBar = renderCookieHealthBar;
+    window.loadStorageTempDir = loadStorageTempDir;
+    window.reloadStorageTempDir = reloadStorageTempDir;
+    window.toggleStorageTempDirForm = toggleStorageTempDirForm;
+    window.saveStorageTempDir = saveStorageTempDir;
+    window.saveStorageTempDirFromInput = saveStorageTempDirFromInput;
+    window.selectStorageCandidate = selectStorageCandidate;
+    window.rescanStorageCandidates = rescanStorageCandidates;
+    window.resetStorageTempDir = resetStorageTempDir;
     window.updateCookieHealthBar = updateCookieHealthBar;
     window.checkCookieHealthProviders = checkCookieHealthProviders;
     window.checkAllCookiesHealth = async function() {

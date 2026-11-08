@@ -342,6 +342,7 @@ app.add_middleware(
         "Authorization",
         "Content-Type",
         "X-Requested-With",
+        "X-Api-Key",
         "X-Webhook-Token",
         "X-Webhook-Ts",
         "X-Webhook-Nonce",
@@ -425,6 +426,15 @@ SUBSCRIPTION_CHANNEL_WATERMARK_OVERLAP_POSTS = max(
 )
 SUBSCRIPTION_MAX_CRON_MINUTES = 24 * 60
 SUBSCRIPTION_MAX_SCHEDULE_INTERVAL_MINUTES = SUBSCRIPTION_MAX_CRON_MINUTES
+# 命中后冷却：命中新资源后暂停自动查询，直到下一集播出前。
+# 取值固定早于一个更新周期（相位锁定：冷却等于周期会每次都晚整整一个周期）。
+SUBSCRIPTION_HIT_COOLDOWN_MODES = ("auto", "manual", "off")
+SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE = "auto"
+SUBSCRIPTION_HIT_COOLDOWN_MAX_HOURS = 24 * 14
+SUBSCRIPTION_AUTO_COOLDOWN_CAP_DAYS = 7
+SUBSCRIPTION_AUTO_COOLDOWN_RATIO = 0.85
+SUBSCRIPTION_AUTO_COOLDOWN_GUARD_MINUTES = 60
+TMDB_TV_STATUS_VALUES = ("Returning Series", "Planned", "In Production", "Ended", "Canceled", "Pilot")
 SUBSCRIPTION_ATTEMPT_INTERVAL_SECONDS = max(
     0.0,
     min(5.0, float(os.environ.get("SUBSCRIPTION_ATTEMPT_INTERVAL_SECONDS", 2) or 2)),
@@ -660,6 +670,14 @@ RESOURCE_CHANNEL_INACTIVE_CACHE_LIMIT = max(0, int(os.environ.get("RESOURCE_CHAN
 RESOURCE_CHANNEL_CACHE_TTL_DAYS = max(0, int(os.environ.get("RESOURCE_CHANNEL_CACHE_TTL_DAYS", 30) or 30))
 RESOURCE_QUICK_LINKS_LIMIT = 60
 RESOURCE_IMPORT_TIMEOUT_SECONDS = max(10, min(900, int(os.environ.get("RESOURCE_IMPORT_TIMEOUT_SECONDS", 90) or 90)))
+# 分享转存「等文件真的落地」的预算：夸克 save 只提交任务，文件要过几秒才出现在
+# 目录里。与上面的提交预算分开计时，避免被 90s 掐断后误报失败。
+RESOURCE_SHARE_LANDING_TIMEOUT_SECONDS = max(
+    10,
+    min(600, int(os.environ.get("RESOURCE_SHARE_LANDING_TIMEOUT_SECONDS", 120) or 120)),
+)
+# 夸克中转目录里补源副本的默认保留天数（0 = 不自动清理）
+DEFAULT_CROSS_COPY_STAGING_RETENTION_DAYS = 7
 RESOURCE_JOB_STALE_RECOVER_SECONDS = max(
     30,
     min(7 * 24 * 3600, int(os.environ.get("RESOURCE_JOB_STALE_RECOVER_SECONDS", 300) or 300)),
@@ -899,6 +917,7 @@ _SETTINGS_CONFIG_KEY_ORDER_AFTER_AUTH: Tuple[str, ...] = (
     "pansou_src",
     "pansou_channels",
     "pansou_plugins",
+    "subscription_magnet_offline_fallback",
     # 7. 网络代理
     "tg_proxy_enabled",
     "tg_proxy_protocol",
@@ -937,6 +956,10 @@ _SETTINGS_CONFIG_KEY_ORDER_AFTER_AUTH: Tuple[str, ...] = (
     "username",
     "password",
     "webhook_secret",
+    "servarr_api_key",
+    "servarr_default_savepath",
+    "servarr_movie_savepath",
+    "servarr_tv_savepath",
     # 其他页面维护的数据
     "mount_points",
     "monitor_tasks",
@@ -992,6 +1015,10 @@ def default_config() -> Dict[str, Any]:
         "username": "admin",
         "password": "admin123",
         "webhook_secret": "",
+        "servarr_api_key": "",
+        "servarr_default_savepath": "",
+        "servarr_movie_savepath": "",
+        "servarr_tv_savepath": "",
         "strm_proxy_base_url": "",
         "api_115_rate_limit_seconds": API_115_RATE_LIMIT_SECONDS,
         "api_115_list_cache_ttl_seconds": API_115_LIST_CACHE_TTL_SECONDS,
@@ -1049,6 +1076,7 @@ def default_config() -> Dict[str, Any]:
         "pansou_src": "all",
         "pansou_channels": "",
         "pansou_plugins": "",
+        "subscription_magnet_offline_fallback": False,
         "mount_points": [dict(item) for item in DEFAULT_MOUNT_POINTS],
         "extensions": DEFAULT_EXTENSIONS,
         "tree_tasks": [],
@@ -1060,6 +1088,15 @@ def default_config() -> Dict[str, Any]:
         "resource_sources": [],
         "resource_quick_links": [],
         "resource_favorite_dirs": {"115": [], "quark": []},
+        # 跨盘复制暂存目录：容器内绝对路径，空 = 默认 /app/config/cross_copy_tmp
+        "cross_copy_temp_dir": "",
+        # 跨盘复制通知开关：按任务来源区分（订阅补源自动发起 / 手动复制）
+        "cross_copy_notify_subscription": True,
+        "cross_copy_notify_manual": True,
+        "cross_copy_delete_source_after": True,
+        # 夸克中转目录（云下载/跨盘中转）里补源副本的保留天数：0 = 不自动清理。
+        # 成功复制会自动删源文件，取消/失败为续传保留，超期由定时任务兜底清理。
+        "cross_copy_staging_retention_days": 7,
         "scraper_noise_phrases": [],
         "scraper_standalone_noise_words": [],
     }
@@ -1602,6 +1639,26 @@ def normalize_subscription_schedule_interval_minutes(value: Any, fallback: int =
     return max(1, min(SUBSCRIPTION_MAX_SCHEDULE_INTERVAL_MINUTES, int(interval or 1)))
 
 
+def normalize_subscription_hit_cooldown_mode(value: Any, fallback: str = SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE) -> str:
+    text = str(value or "").strip().lower()
+    if text in SUBSCRIPTION_HIT_COOLDOWN_MODES:
+        return text
+    fallback_text = str(fallback or "").strip().lower()
+    return fallback_text if fallback_text in SUBSCRIPTION_HIT_COOLDOWN_MODES else SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE
+
+
+def normalize_subscription_hit_cooldown_hours(value: Any, fallback: int = 0) -> int:
+    try:
+        hours = float(value if value is not None and value != "" else fallback)
+    except (TypeError, ValueError):
+        hours = float(fallback or 0)
+    if not math.isfinite(hours):
+        hours = float(fallback or 0)
+    if hours <= 0:
+        return 0
+    return max(1, min(SUBSCRIPTION_HIT_COOLDOWN_MAX_HOURS, int(round(hours))))
+
+
 def compute_subscription_schedule_window_meta(
     weekdays: List[int],
     start_time: str,
@@ -1707,6 +1764,123 @@ def format_subscription_schedule_next_run(value: Optional[datetime]) -> str:
     }
     weekday = weekday_labels.get(value.isoweekday(), "")
     return f"{value.strftime('%m-%d %H:%M:%S')} {weekday}".strip()
+
+
+def normalize_tmdb_air_date(value: Any) -> str:
+    text = str(value or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return ""
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return text
+
+
+def parse_tmdb_air_date_datetime(value: Any) -> Optional[datetime]:
+    text = normalize_tmdb_air_date(value)
+    if not text:
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def normalize_tmdb_status(value: Any) -> str:
+    text = str(value or "").strip()
+    return text if text in TMDB_TV_STATUS_VALUES else ""
+
+
+def is_subscription_task_finished(task: Optional[Dict[str, Any]]) -> bool:
+    """剧集已完结（只认 TMDB 的明确标记，集数追平不算）。"""
+    payload = task if isinstance(task, dict) else {}
+    if str(payload.get("media_type", "movie") or "movie").strip().lower() != "tv":
+        return False
+    return normalize_tmdb_status(payload.get("tmdb_status", "")) in ("Ended", "Canceled")
+
+
+def compute_subscription_cooldown_until(
+    *,
+    now_ts: float,
+    last_hit_ts: float,
+    task: Optional[Dict[str, Any]] = None,
+) -> float:
+    """命中后冷却的终点时间戳，0 表示不冷却。
+
+    锚点是「最后一次命中时刻」（每命中一次都会被刷新），所以一批新集分批上传时
+    冷却会不断顺延，直到某一轮空手才开始真正计时。
+
+    自动模式取下面两个依据里更早的那个（及时优先于省请求）：
+    1. TMDB 的下一集播出日 + 本次命中的时分 - guard：档期稳定的经验做法。
+       不能直接拿播出日 00:00 当终点——命中那一轮刷新的 TMDB 里，
+       next_episode_to_air 常常就是刚入库的这一集，日期已经是今天甚至昨天。
+    2. 相邻两集播出日之差 = 更新周期 T，冷却取 0.85T（严格短于 T，避免相位锁定）。
+    """
+    payload = task if isinstance(task, dict) else {}
+    mode = normalize_subscription_hit_cooldown_mode(payload.get("hit_cooldown_mode", ""))
+    if mode == "off":
+        return 0.0
+    hit_ts = max(0.0, float(last_hit_ts or 0.0))
+    if hit_ts <= 0:
+        return 0.0
+    now_value = max(0.0, float(now_ts or 0.0))
+    guard_seconds = float(SUBSCRIPTION_AUTO_COOLDOWN_GUARD_MINUTES * 60)
+    cap_seconds = float(SUBSCRIPTION_AUTO_COOLDOWN_CAP_DAYS * 86400 - guard_seconds)
+
+    if mode == "manual":
+        cooldown_seconds = normalize_subscription_hit_cooldown_hours(payload.get("hit_cooldown_hours", 0)) * 3600
+        if cooldown_seconds <= 0:
+            return 0.0
+        target_ts = hit_ts + min(float(cooldown_seconds), cap_seconds)
+        return target_ts if target_ts > now_value else 0.0
+
+    candidates: List[float] = []
+    period_seconds = 0.0
+    next_dt = parse_tmdb_air_date_datetime(payload.get("tmdb_next_air_date", ""))
+    last_air_dt = parse_tmdb_air_date_datetime(payload.get("tmdb_last_air_date", ""))
+    if next_dt and last_air_dt:
+        period_days = (next_dt.date() - last_air_dt.date()).days
+        if period_days > 0:
+            period_seconds = float(period_days * 86400)
+            candidates.append(hit_ts + period_seconds * SUBSCRIPTION_AUTO_COOLDOWN_RATIO)
+    if next_dt:
+        hit_dt = datetime.fromtimestamp(hit_ts)
+        expected_dt = next_dt.replace(
+            hour=hit_dt.hour,
+            minute=hit_dt.minute,
+            second=0,
+            microsecond=0,
+        ) - timedelta(seconds=guard_seconds)
+        if expected_dt < next_dt:
+            expected_dt = next_dt
+        expected_ts = expected_dt.timestamp()
+        if expected_ts > hit_ts:
+            candidates.append(expected_ts)
+
+    if not candidates:
+        return 0.0
+    target_ts = min(candidates)
+    target_ts = min(target_ts, hit_ts + cap_seconds)
+    if period_seconds > 0:
+        # 严格早于一个更新周期，留出相位余量。
+        target_ts = min(target_ts, hit_ts + period_seconds - guard_seconds)
+    return target_ts if target_ts > now_value else 0.0
+
+
+def compute_subscription_next_due_ts(
+    *,
+    now_ts: float,
+    last_run_ts: float,
+    interval_seconds: float,
+    cooldown_until: float = 0.0,
+) -> float:
+    """下一次允许自动运行的时刻：常规间隔与命中冷却取较晚者。"""
+    interval_value = max(60.0, float(interval_seconds or 0.0))
+    last_run_value = max(0.0, float(last_run_ts or 0.0))
+    interval_due_ts = last_run_value + interval_value if last_run_value > 0 else float(now_ts or 0.0)
+    cooldown_value = max(0.0, float(cooldown_until or 0.0))
+    return max(interval_due_ts, cooldown_value)
 
 
 def normalize_tmdb_media_type(value: Any, fallback: str = "") -> str:
@@ -1906,6 +2080,23 @@ def convert_subscription_absolute_to_season_episode(task: Dict[str, Any], absolu
         if remaining <= season_total:
             return season_no, remaining
         remaining -= season_total
+
+
+def build_subscription_movie_savepath(task: Dict[str, Any], base_savepath: str) -> str:
+    """电影订阅在目标网盘里的落点：``<savepath>/片名 年份``。
+
+    导入（转存后移动文件）和跨盘补源都必须用这一个函数，别各写一遍——两处
+    各拼一次字符串，格式迟早会分叉，用户就会看到同一部电影躺在两个目录里。
+    """
+    normalized_base = normalize_relative_path(base_savepath)
+    payload = task if isinstance(task, dict) else {}
+    title = str(payload.get("title", "") or "").strip()
+    year = str(payload.get("year", "") or "").strip()
+    folder_name = sanitize_115_folder_name(
+        f"{title} {year}".strip() or "未命名电影",
+        fallback="未命名电影",
+    )
+    return join_relative_path(normalized_base, folder_name)
 
 
 def build_subscription_tv_savepath(task: Dict[str, Any], base_savepath: str, season: int = 0, episode: int = 0) -> str:
@@ -2153,6 +2344,51 @@ SUBSCRIPTION_ORGANIZE_OPTION_DEFAULTS: Dict[str, Any] = {
 }
 
 
+# === 跨盘补源（订阅任务字段归一化） ===
+# 2026-10-23 起只剩两态：off=关闭；fallback=本盘没新资源才补源。
+# 「优先跨盘」（prefer）已删除：同盘有资源时转存是服务端秒传，跨盘要下载再上传，
+# 命中也复制纯属浪费；且注册判缺用导入前状态，会和同盘导入重复下载同一批集。
+SUBSCRIPTION_CROSS_COPY_MODES = ("off", "fallback")
+SUBSCRIPTION_CROSS_COPY_SOURCE_PROVIDERS = ("quark",)
+
+
+def normalize_subscription_cross_copy_mode(value: Any) -> str:
+    """跨盘补源模式：off=关闭；fallback=自家盘未命中才补源。
+
+    历史值 prefer/priority/preferred 按 fallback 接管（2026-10-23 删档），
+    避免存量订阅任务静默变成 off、补源莫名失效。
+    """
+    mode = str(value or "").strip().lower()
+    if mode in {"off", "disabled", "none", "false", "0"}:
+        return "off"
+    if mode in {"fallback", "backup", "reserve", "prefer", "priority", "preferred"}:
+        return "fallback"
+    return "off"
+
+
+def normalize_subscription_cross_copy_sources(value: Any, task_provider: str = "") -> List[str]:
+    """跨盘补源的「源网盘」列表：去重、保序、排除任务自身 provider。"""
+    own = normalize_subscription_provider(task_provider or "", fallback="") if task_provider else ""
+    raw_items: List[Any] = []
+    if isinstance(value, list):
+        raw_items = list(value)
+    elif isinstance(value, str):
+        raw_items = [token for token in re.split(r"[,\n，|/]+", value) if token.strip()]
+    normalized: List[str] = []
+    for raw in raw_items:
+        token = str(raw or "").strip().lower()
+        if not token:
+            continue
+        provider = normalize_subscription_provider(token, fallback="")
+        if not provider or provider not in SUBSCRIPTION_CROSS_COPY_SOURCE_PROVIDERS:
+            continue
+        if own and provider == own:
+            continue
+        if provider not in normalized:
+            normalized.append(provider)
+    return normalized
+
+
 def _normalize_subscription_organize_options(raw: Any) -> Dict[str, Any]:
     """订阅「入库后整理」选项：复用刮削引擎的批量偏好归一化，只补默认值。
 
@@ -2237,6 +2473,10 @@ def normalize_subscription_task(task: Dict[str, Any]) -> Dict[str, Any]:
         schedule_interval_raw,
         fallback=(legacy_cron_minutes if legacy_cron_minutes > 0 else 120),
     )
+    hit_cooldown_mode = normalize_subscription_hit_cooldown_mode(
+        task.get("hit_cooldown_mode", SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE),
+    )
+    hit_cooldown_hours = normalize_subscription_hit_cooldown_hours(task.get("hit_cooldown_hours", 0))
     try:
         min_score = int(task.get("min_score", SUBSCRIPTION_MIN_SCORE) or SUBSCRIPTION_MIN_SCORE)
     except (TypeError, ValueError):
@@ -2274,9 +2514,20 @@ def normalize_subscription_task(task: Dict[str, Any]) -> Dict[str, Any]:
         tmdb_total_seasons = 0
     tmdb_season_episode_map = normalize_tmdb_season_episode_map(task.get("tmdb_season_episode_map", {}))
     tmdb_episode_mode = normalize_tmdb_episode_mode(task.get("tmdb_episode_mode", "seasonal"))
+    tmdb_status = normalize_tmdb_status(task.get("tmdb_status", ""))
+    tmdb_next_air_date = normalize_tmdb_air_date(task.get("tmdb_next_air_date", ""))
+    tmdb_last_air_date = normalize_tmdb_air_date(task.get("tmdb_last_air_date", ""))
+    try:
+        tmdb_next_episode_number = max(0, int(task.get("tmdb_next_episode_number", 0) or 0))
+    except (TypeError, ValueError):
+        tmdb_next_episode_number = 0
     if media_type != "tv":
         multi_season_mode = False
         tmdb_episode_mode = "seasonal"
+        tmdb_status = ""
+        tmdb_next_air_date = ""
+        tmdb_last_air_date = ""
+        tmdb_next_episode_number = 0
     savepath = normalize_relative_path(task.get("savepath", ""))
     share_link_url = str(
         task.get(
@@ -2328,6 +2579,11 @@ def normalize_subscription_task(task: Dict[str, Any]) -> Dict[str, Any]:
     organize_on_import = normalize_bool(task.get("organize_on_import", True), default=True)
     raw_organize_options = task.get("organize_options")
     organize_options = _normalize_subscription_organize_options(raw_organize_options)
+    cross_copy_mode = normalize_subscription_cross_copy_mode(task.get("cross_copy_mode", "off"))
+    cross_copy_sources = normalize_subscription_cross_copy_sources(
+        task.get("cross_copy_sources", []),
+        task_provider=provider,
+    )
     return {
         "name": name,
         "provider": provider,
@@ -2348,6 +2604,8 @@ def normalize_subscription_task(task: Dict[str, Any]) -> Dict[str, Any]:
         "share_subdir": share_subdir,
         "share_subdir_cid": share_subdir_cid,
         "fixed_link_channel_search": fixed_link_channel_search if use_fixed_share_link else False,
+        "cross_copy_mode": cross_copy_mode,
+        "cross_copy_sources": cross_copy_sources,
         "enabled": normalize_bool(task.get("enabled", True), default=True),
         # 兼容旧前端字段：cron_minutes 保留为“时段内查询间隔”镜像值。
         "cron_minutes": schedule_interval_minutes,
@@ -2355,6 +2613,8 @@ def normalize_subscription_task(task: Dict[str, Any]) -> Dict[str, Any]:
         "schedule_start_time": schedule_start_time,
         "schedule_end_time": schedule_end_time,
         "schedule_interval_minutes": schedule_interval_minutes,
+        "hit_cooldown_mode": hit_cooldown_mode,
+        "hit_cooldown_hours": hit_cooldown_hours,
         "min_score": max(30, min(100, min_score)),
         "quality_priority": quality_priority,
         "min_file_size_mb": min_file_size_mb,
@@ -2376,6 +2636,10 @@ def normalize_subscription_task(task: Dict[str, Any]) -> Dict[str, Any]:
         "tmdb_total_seasons": tmdb_total_seasons if tmdb_id > 0 else 0,
         "tmdb_season_episode_map": tmdb_season_episode_map if tmdb_id > 0 else {},
         "tmdb_episode_mode": tmdb_episode_mode if tmdb_id > 0 else "seasonal",
+        "tmdb_status": tmdb_status if tmdb_id > 0 else "",
+        "tmdb_next_air_date": tmdb_next_air_date if tmdb_id > 0 else "",
+        "tmdb_last_air_date": tmdb_last_air_date if tmdb_id > 0 else "",
+        "tmdb_next_episode_number": tmdb_next_episode_number if tmdb_id > 0 else 0,
     }
 
 
@@ -2640,6 +2904,69 @@ def normalize_mount_points(value: Any) -> List[Dict[str, str]]:
     return normalized
 
 
+def _normalize_cross_copy_temp_dir_config(merged: Dict[str, Any]) -> None:
+    """归一化跨盘复制暂存目录：配置里只保留 cross_copy_temp_dir 单字段。
+
+    - 新字段合法 → 原样保留；
+    - 新字段为空/非法时，若旧三字段（local_storages / cross_copy_temp_storage /
+      cross_copy_temp_subdir）能合成出路径则迁移过来，否则留空（= 默认目录）；
+    - 旧字段一律清除，完成一次性迁移。
+    """
+    from .services.local_storage import resolve_temp_dir
+
+    raw = str(merged.get("cross_copy_temp_dir", "") or "").strip()
+    has_new = bool(raw) and raw.startswith("/")
+    has_legacy = bool(str(merged.get("cross_copy_temp_storage", "") or "").strip())
+    if has_new or has_legacy:
+        merged["cross_copy_temp_dir"] = resolve_temp_dir(merged)
+    else:
+        merged["cross_copy_temp_dir"] = ""
+    for key in ("local_storages", "cross_copy_temp_storage", "cross_copy_temp_subdir"):
+        merged.pop(key, None)
+
+
+def _normalize_cross_copy_notify_config(merged: Dict[str, Any]) -> None:
+    """归一化跨盘复制通知开关：按任务来源分成两个字段。
+
+    - 旧配置单字段 ``cross_copy_notify`` 一次性迁移：两个新字段都继承它的值，
+      之后旧字段清除；
+    - 新字段缺省时默认开（与旧版默认行为一致），显式传值以传入的为准。
+    """
+    legacy = merged.pop("cross_copy_notify", None)
+    fallback = normalize_bool(legacy, default=True) if legacy is not None else True
+    merged["cross_copy_notify_subscription"] = normalize_bool(
+        merged.get("cross_copy_notify_subscription"), default=fallback
+    )
+    merged["cross_copy_notify_manual"] = normalize_bool(
+        merged.get("cross_copy_notify_manual"), default=fallback
+    )
+
+
+def _clamp_cross_copy_staging_retention_days(value: Any) -> int:
+    """夸克中转副本保留天数：0 = 关，非法值回落默认 7，上限 365 天。
+
+    设置页提交的是字符串（"7"），也可能被手改成空串或负数，所以这里统一兜住；
+    0 是合法值（表示不自动清理），不能当成「未设置」。
+    """
+    raw = value if value not in (None, "") else DEFAULT_CROSS_COPY_STAGING_RETENTION_DAYS
+    try:
+        days = int(float(str(raw).strip()))
+    except (TypeError, ValueError, OverflowError):
+        # inf / nan 这类会让 int(float(...)) 抛 OverflowError，直接回落默认；
+        # 不能让一个非法配置值把整份配置读取搞崩。
+        return DEFAULT_CROSS_COPY_STAGING_RETENTION_DAYS
+    if days < 0:
+        # 负数不是「关闭清理」（0 才是），是填错了，回落默认而不是夹成 0。
+        return DEFAULT_CROSS_COPY_STAGING_RETENTION_DAYS
+    return max(0, min(365, days))
+
+
+def _normalize_cross_copy_staging_retention_config(merged: Dict[str, Any]) -> None:
+    merged["cross_copy_staging_retention_days"] = _clamp_cross_copy_staging_retention_days(
+        merged.get("cross_copy_staging_retention_days", DEFAULT_CROSS_COPY_STAGING_RETENTION_DAYS)
+    )
+
+
 def get_mount_prefix(cfg: Dict[str, Any], provider: str) -> str:
     provider_key = normalize_mount_provider(provider)
     if not provider_key:
@@ -2684,6 +3011,29 @@ def match_mount_point_by_remote_path(cfg: Dict[str, Any], remote_path: str) -> D
     return {}
 
 
+_PROVIDER_DISPLAY_NAMES = {
+    "115": "115网盘",
+    "quark": "夸克网盘",
+    "aliyun": "阿里云盘",
+    "tianyi": "天翼云盘",
+    "123pan": "123 网盘",
+}
+
+
+def provider_display_name(name: Any, default: str = "") -> str:
+    """把内部代号换成给人看的网盘名。
+
+    `name` 是内部标识（"tianyi" / "115" / "quark" …）。直接拼进用户可见文案
+    会显示成英文代号，所以凡是给用户看的地方都该走这里。
+    这里用静态表而不是查 provider 注册表，避免 core 反向依赖注册表造成循环导入；
+    需要反映 provider 自身 label 时应改用 `providers.registry.label_for`。
+    """
+    key = str(name or "").strip().lower()
+    if not key:
+        return str(default or "").strip()
+    return _PROVIDER_DISPLAY_NAMES.get(key, "") or str(default or "").strip() or key
+
+
 def resolve_provider_relative_path(
     cfg: Dict[str, Any],
     remote_path: str,
@@ -2696,7 +3046,9 @@ def resolve_provider_relative_path(
     relative_path = normalize_relative_path(matched.get("relative_path", ""))
     expected_key = normalize_mount_provider(expected_provider)
     if expected_key and provider != expected_key:
-        raise RuntimeError(f"路径前缀匹配到 {provider}，当前仅支持 {expected_key}")
+        raise RuntimeError(
+            f"路径前缀匹配到 {provider_display_name(provider)}，当前仅支持 {provider_display_name(expected_key)}"
+        )
     return provider, relative_path
 
 
@@ -2866,6 +3218,8 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         merged["pansou_channels"] = ""
     if "pansou_plugins" not in merged:
         merged["pansou_plugins"] = ""
+    if "subscription_magnet_offline_fallback" not in merged:
+        merged["subscription_magnet_offline_fallback"] = False
     if "mount_points" not in merged or not isinstance(merged["mount_points"], list):
         merged["mount_points"] = [dict(item) for item in DEFAULT_MOUNT_POINTS]
     if "monitor_tasks" not in merged or not isinstance(merged["monitor_tasks"], list):
@@ -2940,6 +3294,12 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     merged["resource_quick_links"] = normalize_resource_quick_links(merged.get("resource_quick_links", []))
     merged["resource_favorite_dirs"] = normalize_resource_favorite_dirs(merged.get("resource_favorite_dirs", {}))
     merged["mount_points"] = normalize_mount_points(merged.get("mount_points", []))
+    _normalize_cross_copy_temp_dir_config(merged)
+    _normalize_cross_copy_notify_config(merged)
+    _normalize_cross_copy_staging_retention_config(merged)
+    merged["cross_copy_delete_source_after"] = normalize_bool(
+        merged.get("cross_copy_delete_source_after", True), default=True
+    )
     merged["strm_proxy_base_url"] = normalize_http_base_url(merged.get("strm_proxy_base_url", ""))
     merged["api_115_rate_limit_seconds"] = _clamp_api_115_rate_limit_seconds(
         merged.get("api_115_rate_limit_seconds", API_115_RATE_LIMIT_SECONDS),
@@ -2966,6 +3326,10 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         merged["pansou_src"] = "all"
     merged["pansou_channels"] = str(merged.get("pansou_channels", "") or "").strip()
     merged["pansou_plugins"] = str(merged.get("pansou_plugins", "") or "").strip()
+    merged["subscription_magnet_offline_fallback"] = normalize_bool(
+        merged.get("subscription_magnet_offline_fallback", False),
+        default=False,
+    )
     merged["sign115_enabled"] = normalize_bool(merged.get("sign115_enabled", False), default=False)
     merged["sign115_cron_time"] = normalize_sign115_cron_time(merged.get("sign115_cron_time", "09:00"))
     # 订阅批次收口刷新已固定为内置策略，不再保留配置项。
@@ -4379,6 +4743,8 @@ subscription_control = {"cancel": False}
 subscription_queue_lock = threading.Lock()
 subscription_queue: List[Dict[str, Any]] = []
 subscription_last_run: Dict[str, float] = {}
+# 命中后冷却的终点时间戳（进程内缓存，重启后按 DB 的 last_success_at 重算）
+subscription_cooldown_until: Dict[str, float] = {}
 subscription_next_run: Dict[str, str] = {}
 subscription_log_context_var: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar(
     "subscription_log_context",
@@ -6094,6 +6460,8 @@ def build_subscription_task_update_payload(cfg: Optional[Dict[str, Any]] = None)
         "matched_score",
         "queued_job_id",
         "updated_at",
+        "tmdb_status",
+        "tmdb_next_air_date",
     )
     updates: List[Dict[str, Any]] = []
     for task in list_subscription_task_runtime(cfg):
@@ -7347,6 +7715,7 @@ from .providers.tmdb import (
     build_tmdb_cache_key,
     build_tmdb_image_url,
     discover_tmdb_media,
+    find_tmdb_id_by_tvdb_id,
     get_tmdb_genre_list,
     get_tmdb_media_detail,
     get_tmdb_popular,

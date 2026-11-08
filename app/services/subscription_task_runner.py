@@ -20,6 +20,16 @@ from .resource import (
     _pick_submit_offline_hash,
     build_offline_job_identity,
 )
+from .subscription_cross_copy import (
+    cleanup_staging_empty_folders,
+    register_cross_copy_from_candidates,
+    split_cross_copy_sources,
+)
+from .subscription_cross_copy_organize import (
+    SUBSCRIPTION_ORGANIZE_JOB_WAIT_SECONDS,
+    locate_subscription_imported_files,
+    organize_files_for_subscription_task,
+)
 from .subscription_episode import _extract_subscription_season_from_name
 
 
@@ -320,6 +330,201 @@ def _build_subscription_episode_batch_decision(
         "target_missing_count": len(target_missing),
         "candidate_count": candidate_count,
     }
+
+
+def _subscription_cross_copy_needed(
+    task: Dict[str, Any],
+    ranked_candidates: List[Dict[str, Any]],
+    last_episode: int,
+) -> bool:
+    """判断本盘本轮是否缺资源（fallback 补源的口径 1）。
+
+    电影：本盘无候选 → 缺。
+    电视剧：本盘候选里没有比 last_episode 更靠后的集数 → 缺。
+    """
+    media_type = str(task.get("media_type", "movie") or "movie").strip().lower()
+    if not ranked_candidates:
+        return True
+    if media_type != "tv":
+        return False
+    # 电视剧：看候选集数有没有超过本地已保存的最高集
+    for candidate in ranked_candidates:
+        if not isinstance(candidate, dict):
+            continue
+        candidate_episode = max(
+            0,
+            int(candidate.get("episode", 0) or 0),
+            int(candidate.get("range_end", 0) or 0),
+        )
+        if candidate_episode > last_episode:
+            return False
+    return True
+
+
+async def _scan_subscription_existing_episodes_quietly(
+    task: Dict[str, Any], cfg: Dict[str, Any]
+) -> Optional[Set[int]]:
+    """为补源取「目标目录实际落盘的集」。
+
+    返回 ``None`` 表示**没扫成**（网盘没配、cookie 失效、目录读取失败），调用方
+    必须退回 ``last_episode`` 口径；返回空集合才是「目录确实一集都没有」。
+    这两者必须分开——早先把失败也返回 ``set()``，下游据此判出「整季都缺」，
+    一次扫描失败就会把整季重下一遍。
+
+    补源有两条调用路径。有候选的那条走目录校准之后，扫描结果现成；无候选早退
+    那条发生在校准之前，只有进度里的旧值（常为 0）。拿旧值当判缺依据，会把
+    本盘已有的集整季重下一遍。这里现场扫一次兜住这个缺口。
+
+    扫描是递归的（`_scan_provider_existing_tv_episodes` 走 BFS），所以文件平铺
+    在片名目录、还是躺在 `Season NN` 子目录里，都能识别到——补源落点是 Season，
+    而历史遗留的平铺文件不会因此被当成「不存在」。
+    """
+    provider_name = str(task.get("provider", "115") or "115").strip() or "115"
+    provider_meta = _get_provider_or_none(provider_name)
+    if provider_meta is None:
+        return None
+    try:
+        cookie = provider_meta.get_cookie(cfg)
+    except Exception:
+        return None
+    if not str(cookie or "").strip():
+        return None
+    base_savepath = normalize_relative_path(str(task.get("savepath", "") or "").strip())
+    scan_savepath = resolve_subscription_tv_scan_savepath(task, base_savepath) or base_savepath
+    try:
+        folder_id = str(
+            await asyncio.to_thread(provider_meta.resolve_folder_id_by_path, cookie, scan_savepath) or ""
+        ).strip()
+        if not folder_id:
+            return set()  # 目录不存在 = 本盘这部剧还没有，不是「没扫成」
+        scan_result = await asyncio.to_thread(
+            _scan_provider_existing_tv_episodes, provider_meta, cookie, folder_id, task
+        )
+    except Exception as exc:
+        logging.getLogger(__name__).info("跨盘补源：现场扫描目标目录失败（%s），按进度值判缺", exc)
+        return None
+    episodes = scan_result.get("episodes", []) if isinstance(scan_result, dict) else []
+    return {
+        max(0, int(item or 0))
+        for item in (episodes if isinstance(episodes, list) else [])
+        if max(0, int(item or 0)) > 0
+    }
+
+
+async def _subscription_cross_copy_dispatch(
+    task: Dict[str, Any],
+    cfg: Dict[str, Any],
+    ranked_candidates: List[Dict[str, Any]],
+    last_episode: int,
+    trigger: str,
+    total_episodes: int,
+    existing_episodes: Optional[Set[int]] = None,
+) -> bool:
+    """跨盘补源：判定本盘缺不缺 → 搜源网盘候选 → 注册复制任务。
+
+    只有一个源接通（夸克），名单来自 ``core.SUBSCRIPTION_CROSS_COPY_SOURCE_PROVIDERS``。
+    ``off`` 或没有已接通的源时一次搜索都不发；未接通的源写 warn 说明已跳过，
+    否则界面勾着却毫无动静，用户无从判断。
+
+    **必须在「目标目录已校准」之后调用**：缺集判定要拿目标目录里实际已有的
+    最高集去比候选集数，用任务进度里的旧值会恒判「不缺」而永不补源。
+    无候选场景例外——本盘一条候选都没有时必然缺，判定不依赖 last_episode。
+
+    :param existing_episodes: 目标目录实际落盘的集集合。传了就按集合精确判缺
+        （能识别中间缺集）；不传时剧集任务会现场扫一次目录补齐。
+    :return: True 表示这轮真的注册了补源复制任务（缺集已由补源覆盖），
+        False 表示没补源（未开启 / 无源 / 不缺 / 搜不到 / 注册失败）。
+        磁力离线兜底要靠这个返回值判断「补源是否已经接手」。
+    """
+    cross_copy_mode = str(task.get("cross_copy_mode", "off") or "off")
+    if cross_copy_mode == "off":
+        return False
+    # 引擎支持 115/夸克/阿里互传，但补源只接通了夸克作源；
+    # 其余源必须显式告知「已跳过」，否则界面勾着却一次搜索都不发，用户无从判断。
+    usable_sources, skipped_sources = split_cross_copy_sources(task.get("cross_copy_sources", []))
+    if skipped_sources:
+        skipped_labels = "、".join(provider_display_name(name, name) for name in skipped_sources)
+        await write_subscription_log(
+            f"跨盘补源：{skipped_labels} 暂未接通补源，本次已跳过（当前只支持从夸克网盘补源）",
+            "warn",
+        )
+    if not usable_sources:
+        await write_subscription_log(
+            "跨盘补源：没有已接通的源网盘，本次未执行（当前只支持从夸克网盘补源）",
+            "warn",
+        )
+        return False
+    # 本盘缺才补源：同盘有资源时走转存（服务端秒传）更快，跨盘要下载再上传，
+    # 命中也复制纯属浪费（2026-10-23 删 prefer 档后这里是唯一口径）。
+    should_cross_copy = _subscription_cross_copy_needed(task, ranked_candidates, last_episode)
+    if not should_cross_copy:
+        return False
+
+    # 精确判缺需要一个「本盘到底有哪些集」的集合。有候选那条路径校准阶段已经扫过，
+    # 直接传进来；无候选早退这条还没扫，现场补一次，避免拿进度旧值判缺。
+    if (
+        existing_episodes is None
+        and str(task.get("media_type", "") or "").strip().lower() == "tv"
+    ):
+        existing_episodes = await _scan_subscription_existing_episodes_quietly(task, cfg)
+        scanned_max = max(existing_episodes) if existing_episodes else 0
+        if scanned_max > int(last_episode or 0):
+            last_episode = scanned_max
+
+    cross_search = await find_subscription_cross_copy_candidates(
+        task,
+        source_provider="quark",
+        last_episode=last_episode,
+        trigger=trigger,
+        total_episodes=total_episodes,
+    )
+    cross_copy_candidates = (
+        cross_search.get("candidates", []) if isinstance(cross_search.get("candidates"), list) else []
+    )
+    if not cross_copy_candidates:
+        await write_subscription_log(
+            "跨盘补源：本盘缺最新资源，但夸克也未找到可补候选",
+            "info",
+        )
+        return False
+
+    await write_subscription_log(
+        f"跨盘补源：本盘缺最新资源，从夸克找到 {len(cross_copy_candidates)} 条候选，尝试注册补源",
+        "info",
+    )
+    registered: List[int] = []
+    try:
+        cross_copy_stats = await asyncio.to_thread(
+            register_cross_copy_from_candidates,
+            task=task,
+            cfg=cfg,
+            candidates=cross_copy_candidates,
+            last_episode=last_episode,
+            existing_episodes=existing_episodes,
+        )
+        registered = list(cross_copy_stats.get("registered", []) or [])
+        for log_message, log_level in (cross_copy_stats.get("logs", []) or []):
+            await write_subscription_log(log_message, log_level)
+    except Exception as exc:
+        await write_subscription_log(f"跨盘补源注册失败（不影响本次订阅）：{exc}", "warn")
+
+    # 收尾清一次中转空壳：逐文件复制成功后源文件会被删掉，分享带进来的文件夹
+    # 留在夸克中转目录里只是空目录。只删确实为空的，非空一律不动。
+    try:
+        cleaned = await asyncio.to_thread(
+            cleanup_staging_empty_folders,
+            _get_provider_or_none("quark"),
+            str(cfg.get("cookie_quark", "") or ""),
+            str(task.get("name", "") or task.get("title", "") or ""),
+        )
+        if int(cleaned or 0) > 0:
+            await write_subscription_log(
+                f"跨盘补源：已清理夸克中转目录里 {int(cleaned)} 个空文件夹", "info"
+            )
+    except Exception as exc:
+        await write_subscription_log(f"跨盘补源中转目录清理失败（不影响补源）：{exc}", "info")
+
+    return bool(registered)
 
 
 def _build_subscription_candidate_manifest_cache_key(provider: str, candidate: Dict[str, Any]) -> str:
@@ -1037,68 +1242,7 @@ def _select_subscription_offline_entries(
     }
 
 
-# 订阅「入库后整理」改名任务的等待上限：先于计划执行，阻塞也不该拖死整轮订阅。
-SUBSCRIPTION_ORGANIZE_JOB_WAIT_SECONDS = max(
-    30,
-    int(os.environ.get("SUBSCRIPTION_ORGANIZE_JOB_WAIT_SECONDS", 300) or 300),
-)
-
-
-async def _locate_subscription_imported_files(
-    provider_meta: Any,
-    cookie: str,
-    target_cid: str,
-    target_savepath: str,
-    imported_entries: Any,
-) -> List[Dict[str, Any]]:
-    """在目标目录里按「文件名 + 大小」定位本次新入库的文件。
-
-    转存 / 移动都可能换掉原来的 fid，不能沿用源条目的 id；必须回目标目录重新取一条，
-    再把单文件条目交给刮削引擎做原地改名。
-    """
-    wanted: List[Tuple[str, int]] = []
-    for entry in imported_entries if isinstance(imported_entries, list) else []:
-        if not isinstance(entry, dict) or bool(entry.get("is_dir", False)):
-            continue
-        name = str(entry.get("name", "") or "").strip()
-        if not name:
-            continue
-        wanted.append((name, max(0, int(entry.get("size", 0) or 0))))
-    if not wanted or not provider_meta:
-        return []
-    try:
-        listed = await asyncio.to_thread(provider_meta.list_entries, cookie, target_cid)
-    except Exception:
-        return []
-    by_key: Dict[Tuple[str, int], Dict[str, Any]] = {}
-    for item in listed if isinstance(listed, list) else []:
-        if not isinstance(item, dict) or bool(item.get("is_dir", False)):
-            continue
-        name = str(item.get("name", "") or "").strip()
-        if not name:
-            continue
-        by_key[(name, max(0, int(item.get("size", 0) or 0)))] = item
-    normalized_parent = normalize_relative_path(str(target_savepath or "").strip())
-    located: List[Dict[str, Any]] = []
-    for name, size in wanted:
-        item = by_key.get((name, size))
-        if not item:
-            continue
-        fid = str(item.get("fid", "") or item.get("id", "") or "").strip()
-        if not fid:
-            continue
-        located.append(
-            {
-                "id": fid,
-                "cid": fid,
-                "name": name,
-                "is_dir": False,
-                "size": size,
-                "parent_id": str(target_cid or "").strip() or "0",
-                "parent_path": normalized_parent,
-            }
-        )
-    return located
+_locate_subscription_imported_files = locate_subscription_imported_files
 
 
 async def _organize_subscription_imported_files(
@@ -1116,105 +1260,276 @@ async def _organize_subscription_imported_files(
     触发条件：电视剧 + ``organize_on_import`` + ``tmdb_id > 0``，任一不满足直接跳过。
     识别失败 / 计划为空 / 执行失败都只写订阅日志、保留原名，不阻塞入库。
     返回是否真的提交过改名任务。
-    """
-    if str(task.get("media_type", "movie") or "movie").strip().lower() != "tv":
-        return False
-    if not bool(task.get("organize_on_import", False)):
-        return False
-    tmdb_id = max(0, int(task.get("tmdb_id", 0) or 0))
-    if tmdb_id <= 0:
-        return False
-    normalized_cid = str(target_cid or "").strip()
-    normalized_savepath = normalize_relative_path(str(target_savepath or "").strip())
-    if not normalized_cid or not normalized_savepath:
-        return False
-    target_files = await _locate_subscription_imported_files(
-        provider_meta,
-        cookie,
-        normalized_cid,
-        normalized_savepath,
-        imported_entries,
-    )
-    if not target_files:
-        await write_subscription_log(
-            "入库后整理：未在目标目录找到本次新入库的文件，保留原名",
-            "info",
-        )
-        return False
-    payload = {
-        "provider": normalize_mount_provider(provider) or "115",
-        "base_cid": normalized_cid,
-        "base_path": normalized_savepath,
-        "entries": target_files,
-        "tmdb": {
-            "tmdb_id": tmdb_id,
-            "tmdb_media_type": str(task.get("tmdb_media_type", "") or "tv").strip() or "tv",
-            "tmdb_title": str(task.get("tmdb_title", "") or "").strip(),
-            "tmdb_year": str(task.get("tmdb_year", "") or "").strip(),
-            "tmdb_season_episode_map": task.get("tmdb_season_episode_map", {}),
-        },
-        "options": dict(task.get("organize_options", {}) or {}),
-    }
-    try:
-        from .scraper import (
-            build_scraper_rename_plan,
-            create_scraper_job_from_plan,
-            get_scraper_jobs_state,
-            submit_scraper_job,
-        )
 
-        plan = await asyncio.to_thread(build_scraper_rename_plan, payload)
-    except Exception as exc:
-        await write_subscription_log(
-            f"入库后整理：生成改名计划失败（{str(exc)[:120]}），保留原名",
-            "warn",
-        )
+    具体实现在 ``subscription_cross_copy_organize``（跨盘补源复制完成后要复用同一套
+    逻辑，而那边不能反向 import 本模块）。这里保留原函数名与签名，日志也仍然从这里
+    写，订阅导入的两处调用点与既有测试都不用动。
+    """
+    result = await organize_files_for_subscription_task(
+        task=task,
+        provider=provider,
+        cookie=cookie,
+        provider_meta=provider_meta,
+        target_cid=target_cid,
+        target_savepath=target_savepath,
+        imported_entries=imported_entries,
+    )
+    if result.get("silent"):
         return False
-    actions = [
-        action
-        for action in (plan.get("actions") if isinstance(plan.get("actions"), list) else [])
-        if isinstance(action, dict) and action.get("ready") and not action.get("issue")
-    ]
-    if not actions:
-        await write_subscription_log("入库后整理：没有可执行的改名动作，保留原名", "info")
-        return False
-    executable_plan = {**plan, "actions": actions, "ready_count": len(actions)}
-    job_id = 0
-    try:
-        created = await asyncio.to_thread(create_scraper_job_from_plan, {"plan": executable_plan})
-        job_id = max(0, int((created or {}).get("job_id", 0) or 0))
-        if job_id <= 0:
-            raise RuntimeError("创建改名任务失败")
-        await asyncio.to_thread(
-            lambda: submit_scraper_job(job_id).result(timeout=SUBSCRIPTION_ORGANIZE_JOB_WAIT_SECONDS)
-        )
-        state = get_scraper_jobs_state(job_id=job_id)
-        jobs = state.get("jobs") if isinstance(state, dict) else []
-        actual = jobs[0] if isinstance(jobs, list) and jobs else {}
-    except Exception as exc:
-        await write_subscription_log(
-            f"入库后整理：执行改名失败（{str(exc)[:120]}），保留原名",
-            "warn",
-        )
-        return False
-    status = str((actual or {}).get("status", "") or "").strip()
-    succeeded = max(0, int((actual or {}).get("succeeded_actions", 0) or 0))
-    failed = max(0, int((actual or {}).get("failed_actions", 0) or 0))
-    if status == "completed":
-        await write_subscription_log(
-            f"入库后整理：已原地改名 {succeeded} 个文件（任务 #{job_id}）",
-            "success",
-        )
+    if result.get("ok"):
+        succeeded = int(result.get("succeeded", 0) or 0)
+        failed = int(result.get("failed", 0) or 0)
+        job_id = int(result.get("job_id", 0) or 0)
+        if str(result.get("status", "") or "") == "partial":
+            await write_subscription_log(
+                f"入库后整理：部分完成，成功 {succeeded} 个 / 失败 {failed} 个（任务 #{job_id}）",
+                "warn",
+            )
+        else:
+            await write_subscription_log(f"入库后整理：已原地改名 {succeeded} 个文件（任务 #{job_id}）", "success")
         return True
-    if status == "partial":
-        await write_subscription_log(
-            f"入库后整理：部分完成，成功 {succeeded} 个 / 失败 {failed} 个（任务 #{job_id}）",
-            "warn",
-        )
-        return True
-    detail = str((actual or {}).get("status_detail", "") or "改名未完成").strip()
-    await write_subscription_log(f"入库后整理：改名未完成（{detail[:120]}），保留原名", "warn")
+    reason = str(result.get("reason", "") or "整理未完成，保留原名").strip()
+    await write_subscription_log(
+        f"入库后整理：{reason}",
+        str(result.get("level", "warn") or "warn"),
+    )
     return False
+
+
+async def _resolve_subscription_magnet_existing_episodes(
+    task: Dict[str, Any],
+    cfg: Dict[str, Any],
+    last_episode: int,
+) -> Tuple[Set[int], int]:
+    """磁力兜底挑集用的「本盘已有集」：真扫目标目录，扫不到才退回进度口径。
+
+    「盘搜无候选」不等于「本盘为空」——盘搜故障、关键词改动都会走到兜底，
+    而那时本盘可能已经有前几集。传空集合会被下游理解成「一集都没有」，
+    把整季重新搬进 Season 目录，所以这里必须先扫一次真实目录。
+
+    扫描失败（返回 ``None``）才退回「进度已到 E{last_episode}」口径：宁可漏补中间缺集，
+    也不整季重下。扫描成功但目录不存在（返回空集合）是可靠的「本盘一集都没有」，
+    照旧传空集合让下游整季入库——用户删过目录时就是要重下。
+
+    :return: (已有集集合, 校准后的 last_episode)
+    """
+    normalized_last = max(0, int(last_episode or 0))
+    if str(task.get("media_type", "") or "").strip().lower() != "tv":
+        return set(), normalized_last
+    scanned = await _scan_subscription_existing_episodes_quietly(task, cfg)
+    if scanned is not None:
+        episodes = set(scanned)
+        return episodes, max(normalized_last, max(episodes) if episodes else 0)
+    if normalized_last > 0:
+        return set(range(1, normalized_last + 1)), normalized_last
+    return set(), normalized_last
+
+
+def _is_subscription_full_bundle_title(title: str) -> bool:
+    """标题是不是「全集 / 全 N 集」这种整季包。
+
+    「全12集」这类标题只会解析出集号 12，但包里其实 1~12 都有。不特判的话，
+    缺 E05 时这种整季包会因为「只覆盖 1 集（E12）」被排到单集包后面。
+    """
+    normalized = str(title or "").strip()
+    if not normalized:
+        return False
+    lowered = normalized.lower()
+    if "complete series" in lowered or "complete season" in lowered:
+        return True
+    compact = "".join(normalized.split())
+    if "全集" in compact:
+        return True
+    # 只认「全 + 数字 + 集/话/話/期」，不能退化成「含全且含集」：
+    # 「全高清 第05集」这类画质标签极常见，误判会把单集包当成整季包优先下种。
+    start = compact.find("全")
+    while start != -1:
+        cursor = start + 1
+        digits_start = cursor
+        while cursor < len(compact) and compact[cursor].isdigit():
+            cursor += 1
+        if cursor > digits_start and cursor < len(compact) and compact[cursor] in "集话話期":
+            return True
+        start = compact.find("全", start + 1)
+    return False
+
+
+def _rank_subscription_magnet_candidates(
+    task: Dict[str, Any],
+    candidates: List[Dict[str, Any]],
+    existing_episodes: Set[int],
+    episode_upper_bound: int,
+    known_total: int,
+) -> List[Dict[str, Any]]:
+    """磁力兜底挑包顺序：先看能不能补上缺的那几集，别照着盘搜的发布时间随便挑。
+
+    盘搜原始顺序是「发布时间倒序」，和缺哪一集毫无关系：缺 E05 时，一条只含 E01
+    的新包会排在含 E05 的老包前面，下完一整包才发现没有缺的那集——白占 115 离线
+    队列和中转空间（入库时只搬缺集，但下载量已经花掉了）。
+
+    排序口径：
+
+    1. **能补的缺集数降序**——覆盖 3 集的合集优于只覆盖 1 集的单集；
+    2. 同等覆盖时**取集数少的包**——别为了 1 集去下整季；
+    3. 仍然相同时保持盘搜原顺序（发布时间倒序，取新的）。
+
+    标题里解析不出集数的候选排最后（无法判断覆盖，最后才赌一把）。
+
+    :return: 排好序的候选列表（原对象，不做拷贝）。
+    """
+    rows: List[Tuple[int, int, int, Dict[str, Any]]] = []
+    if str(task.get("media_type", "") or "").strip().lower() != "tv":
+        return list(candidates)
+    target_total = max(0, int(episode_upper_bound or 0), int(known_total or 0))
+    normalized_existing = set(existing_episodes or set())
+    missing = (
+        {episode_no for episode_no in range(1, target_total + 1) if episode_no not in normalized_existing}
+        if target_total > 0
+        else set()
+    )
+    for order, raw in enumerate(candidates if isinstance(candidates, list) else []):
+        item = raw if isinstance(raw, dict) else {}
+        title = str(item.get("title", "") or item.get("name", "") or "").strip()
+        episodes = _extract_task_episodes_from_name(task, title) if title else set()
+        if episodes:
+            if missing and _is_subscription_full_bundle_title(title):
+                # 「全12集」实际含 1~12，按最大集号折算覆盖的缺集。
+                bundle_max = max(episodes)
+                covered = len({episode_no for episode_no in missing if episode_no <= bundle_max})
+            elif missing:
+                # 缺集已知就数覆盖了几个；缺集未知时只要解析出集数就算可用。
+                covered = len(episodes & missing)
+            else:
+                covered = 1
+            bundle_size = len(episodes)
+        else:
+            covered = -1
+            bundle_size = 10 ** 6
+        rows.append((-covered, bundle_size, order, raw))
+    rows.sort(key=lambda row: (row[0], row[1], row[2]))
+    return [row[3] for row in rows]
+
+
+async def _run_subscription_magnet_offline_import(
+    *,
+    task: Dict[str, Any],
+    task_name: str,
+    cfg: Dict[str, Any],
+    provider: str,
+    provider_meta: Any,
+    cookie_115: str,
+    offline_candidates: List[Dict[str, Any]],
+    ranked_candidates: List[Dict[str, Any]],
+    last_episode: int,
+    known_total: int,
+    single_season_episode_upper_bound: int,
+    existing_folder_episodes: Set[int],
+    existing_episode_scan_ready: bool,
+    folder_id: str,
+    effective_savepath: str,
+    base_savepath: str,
+    monitor_task_name: str,
+    subscription_run_id: str,
+    batch_refresh_enabled: bool,
+    cross_copy_registered: bool,
+    import_timeout_seconds: int,
+) -> Optional[Dict[str, Any]]:
+    """磁力/电驴离线兜底：本盘转存与跨盘补源都没覆盖缺集时的最后手段。
+
+    优先级固定为本盘分享转存 → 跨盘补源 → 磁力离线，所以只有
+    「补源这轮没注册任何复制任务」且「本盘确实缺集」时才动离线队列。
+
+    :return: 离线入库结果（同 ``_run_subscription_manual_offline_import``）；
+        任何一条前置条件不满足都返回 ``None``，表示「本轮不走磁力兜底」。
+    """
+    if not bool(cfg.get("subscription_magnet_offline_fallback", False)):
+        return None
+    # 只有 115 支持离线下载，其他目标盘没有提交入口。
+    if normalize_subscription_provider(provider, fallback="") != "115":
+        return None
+    # 补源已经注册了复制任务，缺集由它接手，不再占离线队列。
+    if cross_copy_registered:
+        return None
+    if not offline_candidates:
+        return None
+    # 缺集判定要分片种看，不能一律套补源那套「候选集数比 last_episode」：
+    # 剧集走到这里往往正是因为候选全部转存失败（分享失效 / 404），那批候选的集数
+    # 恰恰比 last_episode 大，套过来会算出「本盘不缺」而把最后手段跳过。
+    if str(task.get("media_type", "") or "").strip().lower() != "tv":
+        # 电影：有候选就不兜底——那很可能就是已经在库的那一部，重复下种没意义。
+        if not _subscription_cross_copy_needed(task, ranked_candidates, last_episode):
+            return None
+    else:
+        # 剧集：这轮一集都没导进来，只有「已有集已覆盖到目标总集」才算真的不缺。
+        target_total = max(0, int(single_season_episode_upper_bound or 0), int(known_total or 0))
+        if target_total > 0 and existing_folder_episodes and max(existing_folder_episodes) >= target_total:
+            return None
+    if not provider_meta or not str(cookie_115 or "").strip():
+        return None
+
+    # 盘搜给的顺序是发布时间倒序，跟缺哪一集无关，这里按「能补几集缺集」重排。
+    ranked_offline_candidates = _rank_subscription_magnet_candidates(
+        task,
+        offline_candidates,
+        existing_folder_episodes,
+        single_season_episode_upper_bound,
+        known_total,
+    )
+    raw_item = ranked_offline_candidates[0] if isinstance(ranked_offline_candidates[0], dict) else {}
+    link_url = str(raw_item.get("link_url", "") or "").strip()
+    if not link_url:
+        return None
+    link_type = resolve_resource_link_type(raw_item.get("link_type", ""), link_url)
+    if link_type not in SUBSCRIPTION_OFFLINE_LINK_TYPES:
+        return None
+
+    await write_subscription_log(
+        f"磁力离线兜底：本盘与跨盘补源都未拿到缺失集，改用离线下载（{link_type}）：{link_url[:120]}",
+        "info",
+    )
+    await write_subscription_log(
+        f"磁力候选共 {len(ranked_offline_candidates)} 条，已按「能补的缺集数」排序，本次取第一条："
+        f"{str(raw_item.get('title', '') or '').strip()[:120]}",
+        "info",
+    )
+    result = await _run_subscription_manual_offline_import(
+        task=task,
+        task_name=task_name,
+        cfg=cfg,
+        provider_meta=provider_meta,
+        cookie=cookie_115,
+        candidate={"item": raw_item},
+        item=raw_item,
+        link_type=link_type,
+        staging_root=_get_subscription_offline_staging_root(cfg),
+        effective_savepath=effective_savepath,
+        base_savepath=base_savepath,
+        folder_id=folder_id,
+        monitor_task_name=monitor_task_name,
+        last_episode=last_episode,
+        known_total=known_total,
+        single_season_episode_upper_bound=single_season_episode_upper_bound,
+        existing_folder_episodes=existing_folder_episodes,
+        existing_episode_scan_ready=existing_episode_scan_ready,
+        subscription_run_id=subscription_run_id,
+        batch_refresh_enabled=batch_refresh_enabled,
+        import_timeout_seconds=import_timeout_seconds,
+    )
+    # 死种防重试：离线被判无效时落失效链接缓存，下一轮盘搜抽候选直接筛掉这条。
+    # 只靠上面「读缓存」是不够的——离线链路的失败在此之前从来没人写过缓存，
+    # 不写就会每轮定时巡检都把同一个死种重新提交一次 115 离线队列。
+    if isinstance(result, dict) and not result.get("ok"):
+        failed_detail = str(result.get("last_failed_detail", "") or "").strip()
+        if failed_detail and _is_subscription_invalid_link_error(failed_detail, link_type):
+            try:
+                _record_subscription_invalid_link_cache(link_url, link_type, failed_detail)
+            except Exception as cache_exc:
+                await write_subscription_log(f"记录失效磁力链接失败（不影响本次订阅）：{cache_exc}", "warn")
+    # 候选已按缺集重排，实际提交的不一定是盘搜原顺序的第一条；把选中的那条带回去，
+    # 否则上层日志/通知/任务状态会挂到另一条资源上（标题、链接都不是真正下载的那个）。
+    if isinstance(result, dict):
+        result.setdefault("selected_item", raw_item)
+    return result
 
 
 async def _run_subscription_manual_offline_import(
@@ -2227,6 +2542,7 @@ async def _run_subscription_task_quark(
         legacy_candidate = search_result.get("candidate", {}) if isinstance(search_result.get("candidate"), dict) else {}
         if legacy_candidate:
             ranked_candidates = [legacy_candidate]
+
     if not ranked_candidates:
         _subscription_stage_timer_enter(stage_timer, "finalize")
         if completed_locked:
@@ -2283,11 +2599,7 @@ async def _run_subscription_task_quark(
     base_savepath = normalize_relative_path(str(task.get("savepath", "")).strip())
     effective_savepath = base_savepath
     if task["media_type"] == "movie":
-        movie_folder = sanitize_115_folder_name(
-            f"{task.get('title', '')} {task.get('year', '')}".strip() or "未命名电影",
-            fallback="未命名电影",
-        )
-        effective_savepath = join_relative_path(base_savepath, movie_folder)
+        effective_savepath = build_subscription_movie_savepath(task, base_savepath) or base_savepath
     elif task["media_type"] == "tv":
         effective_savepath = resolve_subscription_tv_scan_savepath(task, base_savepath) or base_savepath
     check_subscription_cancelled()
@@ -3862,6 +4174,153 @@ async def run_subscription_task(
             legacy_candidate = search_result.get("candidate", {}) if isinstance(search_result.get("candidate"), dict) else {}
             if legacy_candidate:
                 ranked_candidates = [legacy_candidate]
+        # 盘搜单独抽出来的磁力/电驴候选（仅当「磁力离线兜底」开关打开时才有内容）。
+        magnet_offline_candidates = (
+            search_result.get("offline_candidates", [])
+            if isinstance(search_result.get("offline_candidates"), list)
+            else []
+        )
+        # 补源是否已注册复制任务：磁力离线兜底要靠它判断「缺集是否已被补源接手」。
+        cross_copy_registered = False
+        # 无候选 = 本盘必然缺，先补源再走「等待资源」收口。
+        # 有候选的场景不在这里判定：fallback 要比对「目标目录实际已落盘的最高集」，
+        # 而那个值要到下面 calibrate 阶段扫完目录才有，此处用进度旧值会恒判「不缺」。
+        if not ranked_candidates:
+            cross_copy_registered = await _subscription_cross_copy_dispatch(
+                task,
+                cfg,
+                ranked_candidates,
+                last_episode,
+                trigger,
+                known_total,
+            )
+        if not ranked_candidates and not cross_copy_registered and magnet_offline_candidates:
+            # 最后手段：本盘无候选（必然缺）且补源这轮没注册任何复制任务，才动 115 离线队列。
+            magnet_offline_result: Optional[Dict[str, Any]] = None
+            try:
+                offline_base_savepath = normalize_relative_path(str(task.get("savepath", "")).strip())
+                offline_target_savepath = offline_base_savepath
+                if task["media_type"] == "movie":
+                    offline_target_savepath = (
+                        build_subscription_movie_savepath(task, offline_base_savepath) or offline_base_savepath
+                    )
+                elif task["media_type"] == "tv":
+                    offline_target_savepath = (
+                        resolve_subscription_tv_scan_savepath(task, offline_base_savepath) or offline_base_savepath
+                    )
+                offline_provider_meta = _get_provider_or_none(provider)
+                offline_cookie = offline_provider_meta.get_cookie(cfg) if offline_provider_meta else ""
+                offline_folder_id = ""
+                if offline_cookie:
+                    offline_folder_id = str(
+                        await asyncio.to_thread(
+                            offline_provider_meta.ensure_folder_id_by_path,
+                            offline_cookie,
+                            offline_target_savepath,
+                        )
+                        or ""
+                    )
+                # 「盘搜无候选」不等于「本盘是空的」：盘搜故障、关键词改动都会走到这里，
+                # 而本盘可能已经有前几集。挑集必须拿目标目录里真实存在的集去比，
+                # 传空集合会被下游理解成「一集都没有」而把整季重复搬进 Season 目录。
+                offline_existing_episodes, last_episode = await _resolve_subscription_magnet_existing_episodes(
+                    task, cfg, last_episode
+                )
+                magnet_offline_result = await _run_subscription_magnet_offline_import(
+                    task=task,
+                    task_name=task_name,
+                    cfg=cfg,
+                    provider=provider,
+                    provider_meta=offline_provider_meta,
+                    cookie_115=offline_cookie,
+                    offline_candidates=magnet_offline_candidates,
+                    ranked_candidates=ranked_candidates,
+                    last_episode=last_episode,
+                    known_total=known_total,
+                    single_season_episode_upper_bound=single_season_episode_upper_bound,
+                    existing_folder_episodes=offline_existing_episodes,
+                    existing_episode_scan_ready=bool(offline_existing_episodes),
+                    folder_id=offline_folder_id,
+                    effective_savepath=offline_target_savepath,
+                    base_savepath=offline_base_savepath,
+                    monitor_task_name="",
+                    subscription_run_id=subscription_run_id,
+                    batch_refresh_enabled=batch_refresh_enabled,
+                    cross_copy_registered=cross_copy_registered,
+                    import_timeout_seconds=max(10, int(SUBSCRIPTION_IMPORT_TIMEOUT_SECONDS or 90)),
+                )
+            except Exception as magnet_exc:
+                await write_subscription_log(f"磁力离线兜底失败（不影响本次订阅）：{magnet_exc}", "warn")
+            if magnet_offline_result and magnet_offline_result.get("ok"):
+                magnet_imported_episodes = sorted(
+                    {
+                        max(0, int(ep or 0))
+                        for ep in (
+                            magnet_offline_result.get("imported_episodes", [])
+                            if isinstance(magnet_offline_result.get("imported_episodes"), list)
+                            else []
+                        )
+                        if max(0, int(ep or 0)) > 0
+                    }
+                )
+                magnet_job_id = max(0, int(magnet_offline_result.get("job_id", 0) or 0))
+                # 排序后实际提交的可能是别的候选，通知要挂到真正下种的那条上。
+                magnet_selected_item = magnet_offline_result.get("selected_item")
+                if not isinstance(magnet_selected_item, dict):
+                    magnet_selected_item = magnet_offline_candidates[0]
+                magnet_next_episode = max(last_episode, magnet_imported_episodes[-1] if magnet_imported_episodes else 0)
+                if magnet_imported_episodes:
+                    detail = (
+                        f"磁力离线兜底已入库 {len(magnet_imported_episodes)} 个文件"
+                        f"（E{magnet_imported_episodes[0]}~E{magnet_imported_episodes[-1]}）"
+                    )
+                else:
+                    detail = "磁力离线兜底已入库（未识别到集数）"
+                upsert_subscription_task_state(
+                    task_name,
+                    media_type=task.get("media_type", "movie"),
+                    status="completed",
+                    progress=100,
+                    detail=detail,
+                    last_episode=magnet_next_episode,
+                    stats={
+                        "matched": True,
+                        "run_id": subscription_run_id,
+                        "batch_refresh_enabled": batch_refresh_enabled,
+                        "last_episode": magnet_next_episode,
+                        "total_episodes": known_total,
+                        "job_id": magnet_job_id,
+                        "matched_count": 1,
+                        "imported_episode_count": len(magnet_imported_episodes),
+                        "imported_episodes": magnet_imported_episodes[:80],
+                        "magnet_offline_fallback": True,
+                        **search_stats,
+                    },
+                )
+                await write_subscription_log(detail, "success")
+                update_subscription_summary("已完成", detail)
+                try:
+                    notify_result = await push_subscription_success_notification(
+                        cfg=cfg,
+                        task=task,
+                        item=magnet_selected_item,
+                        effective_savepath=str(
+                            magnet_offline_result.get("selected_savepath", "") or ""
+                        ),
+                        job_id=magnet_job_id,
+                        successful_count=1,
+                        imported_episode_list=magnet_imported_episodes,
+                        baseline_last_episode=last_episode,
+                        next_episode=magnet_next_episode,
+                        monitor_context={},
+                    )
+                    if bool(notify_result.get("pushed", False)):
+                        await _write_subscription_notify_result_log(
+                            notify_result, task, magnet_selected_item
+                        )
+                except Exception as notify_exc:
+                    await write_subscription_log(f"订阅成功通知推送失败：{notify_exc}", "warn")
+                return
         if not ranked_candidates:
             _subscription_stage_timer_enter(stage_timer, "finalize")
             if completed_locked:
@@ -3928,11 +4387,7 @@ async def run_subscription_task(
         base_savepath = normalize_relative_path(str(task.get("savepath", "")).strip())
         effective_savepath = base_savepath
         if task["media_type"] == "movie":
-            movie_folder = sanitize_115_folder_name(
-                f"{task.get('title', '')} {task.get('year', '')}".strip() or "未命名电影",
-                fallback="未命名电影",
-            )
-            effective_savepath = join_relative_path(base_savepath, movie_folder)
+            effective_savepath = build_subscription_movie_savepath(task, base_savepath) or base_savepath
         elif task["media_type"] == "tv":
             effective_savepath = resolve_subscription_tv_scan_savepath(task, base_savepath) or base_savepath
         check_subscription_cancelled()
@@ -4049,6 +4504,19 @@ async def run_subscription_task(
                         f"已按目标目录校准追更进度：E{previous_last_episode} -> E{last_episode}",
                         "info",
                     )
+
+        # 到这里 last_episode 才是「目标目录实际已落盘的最高集」，fallback 的缺集判定
+        # 必须用这个值：用校准前的进度值会得出「本盘不缺」而永不补源（实测踩过）。
+        if ranked_candidates:
+            cross_copy_registered = await _subscription_cross_copy_dispatch(
+                task,
+                cfg,
+                ranked_candidates,
+                last_episode,
+                trigger,
+                known_total,
+                existing_episodes=existing_folder_episodes,
+            )
 
         trigger_is_manual = str(trigger or "").strip().lower() == "manual"
         attempt_candidates = ranked_candidates
@@ -6034,6 +6502,88 @@ async def run_subscription_task(
             if not batch_episode_import:
                 break
             await maybe_wait_between_attempts()
+
+        # 兜底顺序的最后一层：本盘分享转存（上面的循环）→ 跨盘补源（前面已先行）→ 磁力离线。
+        # 走到这里 successful_count == 0 才说明本盘一条候选都没能转存成功。
+        if successful_count == 0 and not cross_copy_registered and magnet_offline_candidates:
+            magnet_offline_result: Optional[Dict[str, Any]] = None
+            try:
+                magnet_offline_result = await _run_subscription_magnet_offline_import(
+                    task=task,
+                    task_name=task_name,
+                    cfg=cfg,
+                    provider=provider,
+                    provider_meta=provider_meta,
+                    cookie_115=cookie_115,
+                    offline_candidates=magnet_offline_candidates,
+                    ranked_candidates=ranked_candidates,
+                    last_episode=last_episode,
+                    known_total=known_total,
+                    single_season_episode_upper_bound=single_season_episode_upper_bound,
+                    existing_folder_episodes=existing_folder_episodes,
+                    existing_episode_scan_ready=existing_episode_scan_ready,
+                    folder_id=folder_id,
+                    effective_savepath=effective_savepath,
+                    base_savepath=base_savepath,
+                    monitor_task_name=monitor_task_name,
+                    subscription_run_id=subscription_run_id,
+                    batch_refresh_enabled=batch_refresh_enabled,
+                    cross_copy_registered=cross_copy_registered,
+                    import_timeout_seconds=import_timeout_seconds,
+                )
+            except Exception as magnet_exc:
+                # 兜底失败不能把「本轮没导到资源」升级成「任务失败」。
+                await write_subscription_log(f"磁力离线兜底失败（不影响本次订阅）：{magnet_exc}", "warn")
+            if magnet_offline_result and magnet_offline_result.get("ok"):
+                # 排序后实际提交的可能是别的候选，状态与通知要挂到真正下种的那条上。
+                magnet_item = magnet_offline_result.get("selected_item")
+                if not isinstance(magnet_item, dict):
+                    magnet_item = (
+                        magnet_offline_candidates[0] if isinstance(magnet_offline_candidates[0], dict) else {}
+                    )
+                magnet_imported = {
+                    max(0, int(ep or 0))
+                    for ep in (
+                        magnet_offline_result.get("imported_episodes", [])
+                        if isinstance(magnet_offline_result.get("imported_episodes"), list)
+                        else []
+                    )
+                    if max(0, int(ep or 0)) > 0
+                }
+                magnet_job_id = max(0, int(magnet_offline_result.get("job_id", 0) or 0))
+                magnet_candidate = {
+                    "item": magnet_item,
+                    "score": 0,
+                    "episode": min(magnet_imported) if magnet_imported else 0,
+                    "season": (
+                        max(1, int(task.get("season", 1) or 1))
+                        if task["media_type"] == "tv"
+                        else 0
+                    ),
+                    "total": max_total_detected or known_total,
+                }
+                selected_candidate = magnet_candidate
+                selected_item = magnet_item
+                selected_job_id = magnet_job_id
+                selected_auto_refresh = bool(magnet_offline_result.get("auto_refresh", False))
+                selected_reused_existing = False
+                selected_job_savepath = str(
+                    magnet_offline_result.get("selected_savepath", "") or effective_savepath
+                )
+                successful_count = 1
+                attempted_candidates = max(attempted_candidates, 1)
+                scanned_candidates = max(scanned_candidates, 1)
+                if magnet_job_id > 0:
+                    successful_job_ids.append(magnet_job_id)
+                if magnet_imported:
+                    imported_episodes.update(magnet_imported)
+                    if existing_episode_scan_ready:
+                        existing_folder_episodes.update(magnet_imported)
+                        existing_episode_count = len(existing_folder_episodes)
+                max_total_detected = max(
+                    max_total_detected,
+                    max(0, int(magnet_offline_result.get("max_total_detected", 0) or 0)),
+                )
 
         _subscription_stage_timer_enter(stage_timer, "finalize")
         if batch_refresh_enabled:

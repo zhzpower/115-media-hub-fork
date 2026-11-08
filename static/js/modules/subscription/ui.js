@@ -184,13 +184,26 @@
             const windowText = isCrossDayWindow
                 ? `${scheduleStartTime} - 次日 ${scheduleEndTime}`
                 : `${scheduleStartTime} - ${scheduleEndTime}`;
+            const hitCooldownMode = normalizeSubscriptionHitCooldownMode(task?.hit_cooldown_mode || SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE);
+            const hitCooldownHours = normalizeSubscriptionHitCooldownHours(task?.hit_cooldown_hours || 0);
+            const taskFinished = isSubscriptionTaskFinished(task);
             let scheduleText = '';
-            if (task?.enabled === false) {
+            if (taskFinished) {
+                scheduleText = '已完结，自动查询已停止，可手动运行';
+            } else if (task?.enabled === false) {
                 scheduleText = '自动查询已停用，仅支持手动运行';
             } else if (!scheduleWeekdays.length) {
                 scheduleText = '未选择查询星期，仅支持手动运行';
             } else {
                 scheduleText = `${weekdayText} ${windowText} 每 ${scheduleIntervalMinutes} 分钟查询一次，下次执行 ${String(nextRun || '计算中')}`;
+            }
+            let cooldownText = '';
+            if (!taskFinished && hitCooldownMode === 'manual' && hitCooldownHours > 0) {
+                cooldownText = `，命中后冷却 ${hitCooldownHours} 小时`;
+            } else if (!taskFinished && hitCooldownMode === 'auto') {
+                cooldownText = '，命中后按播出排期冷却';
+            } else if (!taskFinished && hitCooldownMode === 'off') {
+                cooldownText = '，未启用命中冷却';
             }
             const latestText = buildSubscriptionLatestMatchText(task);
             const modeText = isTv ? (multiSeasonMode ? '多季合一追更' : '单季追更') : '命中资源后即执行';
@@ -207,7 +220,7 @@
             const minFileSizeMb = normalizeSubscriptionMinFileSizeMb(task?.min_file_size_mb ?? 0);
             const sizeFilterText = minFileSizeMb > 0 ? `，小于 ${formatSubscriptionMinFileSizeMb(minFileSizeMb)}MB 不导入` : '';
             const strictMatchText = task?.strict_title_match ? '，精准匹配：简介命中不算同剧证据' : '';
-            return `状态：${statusText}（${enabledText}）。${providerText} · ${mediaText}《${titleText}》保存到 ${savepath}${fixedShareText}${shareScopeText}${providerRuleText}${excludeText}${excludeFileText}${sizeFilterText}${strictMatchText}，${modeText}${startEpisodeText}，${episodeText}；${scheduleText}；${latestText}。`;
+            return `状态：${statusText}（${enabledText}）。${providerText} · ${mediaText}《${titleText}》保存到 ${savepath}${fixedShareText}${shareScopeText}${providerRuleText}${excludeText}${excludeFileText}${sizeFilterText}${strictMatchText}，${modeText}${startEpisodeText}，${episodeText}；${scheduleText}${cooldownText}；${latestText}。`;
         }
 
         function buildSubscriptionTaskProgressBar({ progress = 0, detail = '' } = {}) {
@@ -624,17 +637,26 @@
             return `${dateText} ${hours}:${minutes}`;
         }
 
-        function buildSubscriptionLastHitBadge(task) {
+        function buildSubscriptionLastHitBadge(task, taskName = '') {
             const payload = task && typeof task === 'object' ? task : {};
             const matchedTitle = String(payload.matched_resource_title || '').trim();
             const timestamp = String(payload.last_success_at || '').trim();
             const dateText = formatSubscriptionLastHitDateTime(timestamp);
             const hasDate = !!dateText;
-            const label = hasDate
+            // 「资源库里已经保存到第几集」和卡片里的「追更进度」取同一个值，避免两处说法不一致
+            const isTv = normalizeSubscriptionMediaType(payload.media_type || 'movie') === 'tv';
+            const episodeNo = isTv
+                ? resolveSubscriptionTaskEpisodeProgress(payload, taskName || payload.name).episode
+                : 0;
+            const episodeLabel = episodeNo > 0 ? `已到 E${episodeNo}` : '';
+            const baseLabel = hasDate
                 ? `最近命中 · ${formatSubscriptionLastHitAge(timestamp)}`
                 : (matchedTitle ? '命中日期未知' : '尚未命中');
+            const label = episodeLabel ? `${baseLabel} · ${episodeLabel}` : baseLabel;
             const className = `subscription-last-hit-badge${hasDate ? '' : ' subscription-last-hit-badge-empty'}`;
-            const title = hasDate ? `最近命中：${dateText}` : label;
+            const titleParts = [hasDate ? `最近命中：${dateText}` : baseLabel];
+            if (episodeLabel) titleParts.push(`资源库里已保存到 E${episodeNo}`);
+            const title = titleParts.join('；');
             return `<span class="${className}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
         }
 
@@ -665,6 +687,18 @@
         function buildSubscriptionProviderBadge(provider) {
             const meta = getSubscriptionProviderBadgeMeta(provider);
             return `<span class="${meta.className}">${escapeHtml(meta.label)}</span>`;
+        }
+
+        function isSubscriptionTaskFinished(task) {
+            const payload = task && typeof task === 'object' ? task : {};
+            if (normalizeSubscriptionMediaType(payload.media_type || 'movie') !== 'tv') return false;
+            const status = String(payload.tmdb_status || '').trim();
+            return status === 'Ended' || status === 'Canceled';
+        }
+
+        function buildSubscriptionFinishedBadge(task) {
+            if (!isSubscriptionTaskFinished(task)) return '';
+            return '<span class="rounded-md border border-slate-500/50 px-2 py-0.5 text-[11px] text-slate-300">已完结</span>';
         }
 
         function getCurrentSubscriptionProvider() {
@@ -1110,6 +1144,10 @@
                 tmdb_total_seasons: Math.max(0, parseInt(document.getElementById('subscription_tmdb_total_seasons')?.value || '0', 10) || 0),
                 tmdb_season_episode_map: normalizeTmdbSeasonEpisodeMap(document.getElementById('subscription_tmdb_season_episode_map')?.value || ''),
                 tmdb_episode_mode: normalizeTmdbEpisodeMode(document.getElementById('subscription_tmdb_episode_mode')?.value || 'seasonal'),
+                tmdb_status: String(document.getElementById('subscription_tmdb_status')?.value || '').trim(),
+                tmdb_next_air_date: String(document.getElementById('subscription_tmdb_next_air_date')?.value || '').trim(),
+                tmdb_last_air_date: String(document.getElementById('subscription_tmdb_last_air_date')?.value || '').trim(),
+                tmdb_next_episode_number: Math.max(0, parseInt(document.getElementById('subscription_tmdb_next_episode_number')?.value || '0', 10) || 0),
             };
         }
 
@@ -1128,6 +1166,10 @@
                 tmdb_total_seasons: Math.max(0, parseInt(binding.tmdb_total_seasons || binding.total_seasons || '0', 10) || 0),
                 tmdb_season_episode_map: normalizeTmdbSeasonEpisodeMap(binding.tmdb_season_episode_map || binding.season_episode_map || {}),
                 tmdb_episode_mode: normalizeTmdbEpisodeMode(binding.tmdb_episode_mode || binding.episode_mode || 'seasonal'),
+                tmdb_status: String(binding.tmdb_status || binding.status || '').trim(),
+                tmdb_next_air_date: String(binding.tmdb_next_air_date || binding.next_air_date || '').trim(),
+                tmdb_last_air_date: String(binding.tmdb_last_air_date || binding.last_air_date || '').trim(),
+                tmdb_next_episode_number: Math.max(0, parseInt(binding.tmdb_next_episode_number || binding.next_episode_number || '0', 10) || 0),
             };
             const useBinding = normalized.tmdb_id > 0;
             document.getElementById('subscription_tmdb_id').value = useBinding ? String(normalized.tmdb_id) : '0';
@@ -1140,7 +1182,36 @@
             document.getElementById('subscription_tmdb_total_seasons').value = useBinding ? String(normalized.tmdb_total_seasons) : '0';
             document.getElementById('subscription_tmdb_season_episode_map').value = useBinding ? JSON.stringify(normalized.tmdb_season_episode_map) : '';
             document.getElementById('subscription_tmdb_episode_mode').value = useBinding ? normalized.tmdb_episode_mode : 'seasonal';
+            document.getElementById('subscription_tmdb_status').value = useBinding ? normalized.tmdb_status : '';
+            document.getElementById('subscription_tmdb_next_air_date').value = useBinding ? normalized.tmdb_next_air_date : '';
+            document.getElementById('subscription_tmdb_last_air_date').value = useBinding ? normalized.tmdb_last_air_date : '';
+            document.getElementById('subscription_tmdb_next_episode_number').value = useBinding ? String(normalized.tmdb_next_episode_number) : '0';
             renderSubscriptionTmdbBinding();
+        }
+
+        const SUBSCRIPTION_HIT_COOLDOWN_MODES = ['auto', 'manual', 'off'];
+        const SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE = 'auto';
+        const SUBSCRIPTION_HIT_COOLDOWN_MAX_HOURS = 336;
+
+        function normalizeSubscriptionHitCooldownMode(value) {
+            const text = String(value || '').trim().toLowerCase();
+            return SUBSCRIPTION_HIT_COOLDOWN_MODES.includes(text) ? text : SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE;
+        }
+
+        function normalizeSubscriptionHitCooldownHours(value) {
+            const hours = Math.round(Number(value) || 0);
+            if (!Number.isFinite(hours) || hours <= 0) return 0;
+            return Math.max(1, Math.min(SUBSCRIPTION_HIT_COOLDOWN_MAX_HOURS, hours));
+        }
+
+        function syncSubscriptionHitCooldownUI() {
+            const modeEl = document.getElementById('subscription_hit_cooldown_mode');
+            if (!modeEl) return;
+            const manual = normalizeSubscriptionHitCooldownMode(modeEl.value) === 'manual';
+            const wrapEl = document.getElementById('subscription-hit-cooldown-hours-wrap');
+            if (wrapEl) wrapEl.classList.toggle('hidden', !manual);
+            const hoursEl = document.getElementById('subscription_hit_cooldown_hours');
+            if (hoursEl && manual && !normalizeSubscriptionHitCooldownHours(hoursEl.value)) hoursEl.value = '24';
         }
 
         function clearSubscriptionTmdbBinding({ silent = false } = {}) {
@@ -1401,6 +1472,7 @@
                 setSubscriptionShareSubdirSelection('', '');
                 resetSubscriptionShareFolderBrowser();
             }
+            syncSubscriptionCrossCopyUI();
         }
 
         function syncSubscriptionTypeUI({ forceSuggestTotal = false } = {}) {
@@ -1473,6 +1545,131 @@
             }
         }
 
+        // 补源真正接通的源网盘：必须与后端 app/services/subscription_cross_copy.py 的
+        // SUPPORTED_SOURCE_PROVIDERS 保持一致。跨盘复制引擎支持 115/夸克/阿里互传，
+        // 但订阅补源只接通了夸克作源，这里不能直接照搬「能当源」的能力表，
+        // 否则界面能勾、后端静默跳过。
+        const SUBSCRIPTION_CROSS_COPY_SUPPORTED_SOURCES = ['quark'];
+        const SUBSCRIPTION_CROSS_COPY_FALLBACK_SOURCES = [{ name: 'quark', label: '夸克网盘' }];
+        let subscriptionCrossCopySourcesCache = null;
+        let subscriptionCrossCopySourcesPromise = null;
+        let subscriptionCrossCopyPendingSources = [];
+
+        // 2026-10-23 起补源只剩「开 / 关」两态：开 = fallback（本盘没有新资源才跨盘复制）。
+        // 「优先跨盘」（prefer）已删除：同盘有资源时转存是服务端秒传，跨盘要下载再上传，
+        // 命中也复制纯属浪费，还会和同盘导入重复下载同一批集。历史 prefer 值按 fallback 接管。
+        function getSubscriptionCrossCopyMode() {
+            const enabled = !!document.getElementById('subscription-cross-copy-enabled')?.checked;
+            return enabled ? 'fallback' : 'off';
+        }
+
+        function setSubscriptionCrossCopyMode(mode = 'off') {
+            const normalized = ['fallback', 'prefer', 'priority', 'preferred', 'on', 'true'].includes(String(mode || '').trim().toLowerCase())
+                ? 'fallback'
+                : 'off';
+            const input = document.getElementById('subscription-cross-copy-enabled');
+            if (input) input.checked = normalized === 'fallback';
+        }
+
+        function getSelectedSubscriptionCrossCopySources() {
+            return Array.from(document.querySelectorAll('[data-subscription-cross-copy-source]'))
+                .filter(input => input.checked && !input.disabled)
+                .map(input => String(input.dataset.subscriptionCrossCopySource || '').trim())
+                .filter(Boolean);
+        }
+
+        function setSubscriptionCrossCopySources(sources = []) {
+            const selected = new Set((Array.isArray(sources) ? sources : []).map(item => String(item || '').trim()));
+            subscriptionCrossCopyPendingSources = Array.from(selected);
+            document.querySelectorAll('[data-subscription-cross-copy-source]').forEach(input => {
+                input.checked = selected.has(String(input.dataset.subscriptionCrossCopySource || '').trim());
+            });
+        }
+
+        async function loadSubscriptionCrossCopySources() {
+            if (subscriptionCrossCopySourcesCache) return subscriptionCrossCopySourcesCache;
+            if (subscriptionCrossCopySourcesPromise) return subscriptionCrossCopySourcesPromise;
+            subscriptionCrossCopySourcesPromise = (async () => {
+                try {
+                    const capabilities = await window.fetchCrossCopyCapabilities?.();
+                    const providers = Array.isArray(capabilities?.providers) ? capabilities.providers : [];
+                    const sources = providers
+                        .filter(item => item?.can_be_source)
+                        .filter(item => SUBSCRIPTION_CROSS_COPY_SUPPORTED_SOURCES.includes(String(item?.name || '')))
+                        .map(item => ({ name: String(item.name || ''), label: String(item.label || item.name || '') }));
+                    subscriptionCrossCopySourcesCache = sources.length ? sources : SUBSCRIPTION_CROSS_COPY_FALLBACK_SOURCES;
+                } catch (e) {
+                    subscriptionCrossCopySourcesCache = SUBSCRIPTION_CROSS_COPY_FALLBACK_SOURCES;
+                } finally {
+                    subscriptionCrossCopySourcesPromise = null;
+                }
+                return subscriptionCrossCopySourcesCache;
+            })();
+            return subscriptionCrossCopySourcesPromise;
+        }
+
+        function renderSubscriptionCrossCopySources(sources = []) {
+            const container = document.getElementById('subscription-cross-copy-sources');
+            if (!container) return;
+            const provider = getCurrentSubscriptionProvider();
+            const list = Array.isArray(sources) && sources.length ? sources : SUBSCRIPTION_CROSS_COPY_FALLBACK_SOURCES;
+            const previous = new Set(getSelectedSubscriptionCrossCopySources());
+            const pending = new Set(subscriptionCrossCopyPendingSources);
+            subscriptionCrossCopyPendingSources = [];
+            container.innerHTML = list.map(item => {
+                const isSelf = String(item.name) === String(provider);
+                const checked = (previous.has(String(item.name)) || pending.has(String(item.name))) && !isSelf;
+                return `
+                    <label class="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950/40 px-3 py-2 text-sm ${isSelf ? 'opacity-50' : ''}" title="${escapeHtml(isSelf ? '该网盘是本任务的目标盘，不能作为源网盘' : '从该网盘复制资源')}">
+                        <input
+                            type="checkbox"
+                            class="ui-checkbox"
+                            data-subscription-cross-copy-source="${escapeHtml(item.name)}"
+                            ${checked ? 'checked' : ''}
+                            ${isSelf ? 'disabled' : ''}
+                            onchange="syncSubscriptionCrossCopyUI()"
+                        >
+                        <span>${escapeHtml(item.label || item.name)}</span>
+                    </label>
+                `;
+            }).join('');
+        }
+
+        function syncSubscriptionCrossCopyUI() {
+            const mode = getSubscriptionCrossCopyMode();
+            const disabled = mode === 'off';
+            document.querySelectorAll('[data-subscription-cross-copy-source]').forEach(input => {
+                const isSelf = String(input.dataset.subscriptionCrossCopySource || '') === String(getCurrentSubscriptionProvider());
+                input.disabled = disabled || isSelf;
+            });
+            const container = document.getElementById('subscription-cross-copy-sources');
+            if (container) container.classList.toggle('opacity-50', disabled);
+            const hintEl = document.getElementById('subscription-cross-copy-hint');
+            if (hintEl) {
+                if (disabled) {
+                    hintEl.textContent = '已关闭：只用自家网盘候选，不做跨盘复制。';
+                } else if (!getSelectedSubscriptionCrossCopySources().length) {
+                    hintEl.textContent = '请勾选夸克网盘作为源网盘。目前跨盘补源只支持从夸克网盘复制资源，其他网盘还没接通。';
+                } else {
+                    hintEl.textContent = '复制只读取源网盘，不会删除源文件；暂存位置和空间预检在参数配置的「存储位置」中设置。目前源网盘仅支持夸克。';
+                }
+            }
+            void loadSubscriptionCrossCopySources().then(sources => {
+                const containerEl = document.getElementById('subscription-cross-copy-sources');
+                if (containerEl && !containerEl.dataset.renderedFor) {
+                    renderSubscriptionCrossCopySources(sources);
+                    containerEl.dataset.renderedFor = '1';
+                    syncSubscriptionCrossCopyUI();
+                    return;
+                }
+                if (containerEl && containerEl.dataset.renderedFor !== String(getCurrentSubscriptionProvider())) {
+                    renderSubscriptionCrossCopySources(sources);
+                    containerEl.dataset.renderedFor = String(getCurrentSubscriptionProvider());
+                    syncSubscriptionCrossCopyUI();
+                }
+            });
+        }
+
         function currentSubscriptionFormData() {
             const title = document.getElementById('subscription_title').value.trim();
             const provider = getCurrentSubscriptionProvider();
@@ -1516,6 +1713,12 @@
             const minFileSizeMb = normalizeSubscriptionMinFileSizeMb(minFileSizeInput?.value || '0');
             if (minFileSizeInput) minFileSizeInput.value = formatSubscriptionMinFileSizeMb(minFileSizeMb);
             const scanSettings = readSubscriptionScanSettingsFromForm(provider);
+            const hitCooldownMode = normalizeSubscriptionHitCooldownMode(
+                document.getElementById('subscription_hit_cooldown_mode')?.value || SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE
+            );
+            const hitCooldownHours = hitCooldownMode === 'manual'
+                ? normalizeSubscriptionHitCooldownHours(document.getElementById('subscription_hit_cooldown_hours')?.value || 0)
+                : 0;
             return {
                 name: title,
                 provider,
@@ -1540,6 +1743,8 @@
                 schedule_start_time: scheduleStartTime,
                 schedule_end_time: scheduleEndTime,
                 schedule_interval_minutes: scheduleIntervalMinutes,
+                hit_cooldown_mode: hitCooldownMode,
+                hit_cooldown_hours: hitCooldownHours,
                 min_score: parseInt(document.getElementById('subscription_min_score').value || '55', 10) || 55,
                 quality_priority: normalizeSubscriptionQualityPriority(document.getElementById('subscription_quality_priority').value || 'ultra'),
                 min_file_size_mb: minFileSizeMb,
@@ -1559,8 +1764,14 @@
                 tmdb_total_seasons: tmdbBinding.tmdb_total_seasons,
                 tmdb_season_episode_map: tmdbBinding.tmdb_season_episode_map,
                 tmdb_episode_mode: tmdbBinding.tmdb_episode_mode,
+                tmdb_status: tmdbBinding.tmdb_status,
+                tmdb_next_air_date: tmdbBinding.tmdb_next_air_date,
+                tmdb_last_air_date: tmdbBinding.tmdb_last_air_date,
+                tmdb_next_episode_number: tmdbBinding.tmdb_next_episode_number,
                 organize_on_import: !!document.getElementById('subscription_organize_on_import')?.checked,
                 organize_options: collectSubscriptionOrganizeOptions(),
+                cross_copy_mode: getSubscriptionCrossCopyMode(),
+                cross_copy_sources: getSelectedSubscriptionCrossCopySources(),
             };
         }
 
@@ -1589,6 +1800,9 @@
             const organizeToggleEl = document.getElementById('subscription_organize_on_import');
             if (organizeToggleEl) organizeToggleEl.checked = true;
             applySubscriptionOrganizeOptions({});
+            setSubscriptionCrossCopyMode('off');
+            setSubscriptionCrossCopySources([]);
+            syncSubscriptionCrossCopyUI();
             setSubscriptionSavepath('0', '');
             const shareLinkInput = document.getElementById('subscription_share_link_url');
             if (shareLinkInput) shareLinkInput.value = '';
@@ -1607,6 +1821,11 @@
             document.getElementById('subscription_schedule_start_time').value = '00:00';
             document.getElementById('subscription_schedule_end_time').value = '23:59';
             document.getElementById('subscription_schedule_interval_minutes').value = SUBSCRIPTION_DEFAULT_SCHEDULE_INTERVAL_MINUTES;
+            const hitCooldownModeEl = document.getElementById('subscription_hit_cooldown_mode');
+            if (hitCooldownModeEl) hitCooldownModeEl.value = SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE;
+            const hitCooldownHoursEl = document.getElementById('subscription_hit_cooldown_hours');
+            if (hitCooldownHoursEl) hitCooldownHoursEl.value = 0;
+            syncSubscriptionHitCooldownUI();
             document.getElementById('subscription_min_score').value = 55;
             document.getElementById('subscription_min_file_size_mb').value = 100;
             const strictTitleInput = document.getElementById('subscription_strict_title_match');
@@ -1674,6 +1893,16 @@
         async function saveSubscriptionTask() {
             const task = currentSubscriptionFormData();
             task.provider = normalizeSubscriptionProvider(task.provider, '115');
+            const crossCopyMode = String(task.cross_copy_mode || 'off').trim().toLowerCase();
+            const crossCopySources = (Array.isArray(task.cross_copy_sources) ? task.cross_copy_sources : [])
+                .map(item => String(item || '').trim())
+                .filter(item => item && item !== task.provider)
+                .filter(item => SUBSCRIPTION_CROSS_COPY_SUPPORTED_SOURCES.includes(item));
+            if (crossCopyMode !== 'off' && !crossCopySources.length) {
+                return showToast('目前跨盘补源只支持夸克网盘，请勾选夸克作为源网盘，或关闭跨盘补源', { tone: 'warn', duration: 3400, placement: 'top-center' });
+            }
+            task.cross_copy_mode = crossCopyMode === 'off' ? 'off' : crossCopyMode;
+            task.cross_copy_sources = task.cross_copy_mode === 'off' ? [] : crossCopySources;
             const _taskP = (window.providerMeta || []).find(m => m.name === task.provider);
             const _hasFixedShare = _taskP && _taskP.supports_fixed_share_link;
             const _hasOffline = _taskP && _taskP.supports_offline;
@@ -1697,6 +1926,9 @@
             if (task.year && !/^(19|20)\d{2}$/.test(task.year)) return showToast('年份格式不正确，请输入四位年份', { tone: 'warn', duration: 2800, placement: 'top-center' });
             if (task.schedule_start_time === task.schedule_end_time) return showToast('开始时间和结束时间不能相同', { tone: 'warn', duration: 2800, placement: 'top-center' });
             if (task.schedule_interval_minutes < 1) return showToast('时段内查询间隔不能小于 1 分钟', { tone: 'warn', duration: 3000, placement: 'top-center' });
+            if (task.hit_cooldown_mode === 'manual' && (task.hit_cooldown_hours < 1 || task.hit_cooldown_hours > SUBSCRIPTION_HIT_COOLDOWN_MAX_HOURS)) {
+                return showToast(`手动冷却时长需在 1-${SUBSCRIPTION_HIT_COOLDOWN_MAX_HOURS} 小时之间`, { tone: 'warn', duration: 3000, placement: 'top-center' });
+            }
             if (task.enabled && (!Array.isArray(task.schedule_weekdays) || task.schedule_weekdays.length <= 0)) {
                 return showToast('请至少选择一个查询星期，或先关闭任务启用状态', { tone: 'warn', duration: 3400, placement: 'top-center' });
             }
@@ -1716,6 +1948,10 @@
                 task.tmdb_total_seasons = 0;
                 task.tmdb_season_episode_map = {};
                 task.tmdb_episode_mode = 'seasonal';
+                task.tmdb_status = '';
+                task.tmdb_next_air_date = '';
+                task.tmdb_last_air_date = '';
+                task.tmdb_next_episode_number = 0;
             } else {
                 // 多季合一功能已下线：一律按单季订阅提交
                 task.multi_season_mode = false;
@@ -1739,6 +1975,10 @@
                 task.tmdb_total_seasons = 0;
                 task.tmdb_season_episode_map = {};
                 task.tmdb_episode_mode = 'seasonal';
+                task.tmdb_status = '';
+                task.tmdb_next_air_date = '';
+                task.tmdb_last_air_date = '';
+                task.tmdb_next_episode_number = 0;
             }
 
             const tasks = [...(subscriptionState.tasks || [])].map(item => ({
@@ -1806,6 +2046,9 @@
             const organizeToggleEl = document.getElementById('subscription_organize_on_import');
             if (organizeToggleEl) organizeToggleEl.checked = task.organize_on_import !== false;
             applySubscriptionOrganizeOptions(task.organize_options || {});
+            setSubscriptionCrossCopyMode(task.cross_copy_mode || 'off');
+            setSubscriptionCrossCopySources(Array.isArray(task.cross_copy_sources) ? task.cross_copy_sources : []);
+            syncSubscriptionCrossCopyUI();
             subscriptionFolderTrail = [{ id: '0', name: '根目录' }];
             setSubscriptionSavepath('0', task.savepath || '');
             const shareLinkInput = document.getElementById('subscription_share_link_url');
@@ -1826,6 +2069,11 @@
                     10
                 ) || SUBSCRIPTION_DEFAULT_SCHEDULE_INTERVAL_MINUTES
             );
+            const hitCooldownModeEl = document.getElementById('subscription_hit_cooldown_mode');
+            if (hitCooldownModeEl) hitCooldownModeEl.value = normalizeSubscriptionHitCooldownMode(task.hit_cooldown_mode || SUBSCRIPTION_HIT_COOLDOWN_DEFAULT_MODE);
+            const hitCooldownHoursEl = document.getElementById('subscription_hit_cooldown_hours');
+            if (hitCooldownHoursEl) hitCooldownHoursEl.value = normalizeSubscriptionHitCooldownHours(task.hit_cooldown_hours || 0);
+            syncSubscriptionHitCooldownUI();
             document.getElementById('subscription_min_score').value = task.min_score ?? 55;
             document.getElementById('subscription_min_file_size_mb').value = formatSubscriptionMinFileSizeMb(task.min_file_size_mb ?? 0);
             const strictTitleInput = document.getElementById('subscription_strict_title_match');
@@ -1844,6 +2092,10 @@
                 tmdb_total_seasons: task.tmdb_total_seasons || 0,
                 tmdb_season_episode_map: task.tmdb_season_episode_map || {},
                 tmdb_episode_mode: task.tmdb_episode_mode || 'seasonal',
+                tmdb_status: task.tmdb_status || '',
+                tmdb_next_air_date: task.tmdb_next_air_date || '',
+                tmdb_last_air_date: task.tmdb_last_air_date || '',
+                tmdb_next_episode_number: task.tmdb_next_episode_number || 0,
             });
             syncSubscriptionTypeUI();
             showLockedModal('subscription-modal');
@@ -2266,7 +2518,16 @@
                 const strictBadgeHtml = task?.strict_title_match
                     ? '<span class="subscription-strict-match-badge">精准</span>'
                     : '';
-                const lastHitBadgeHtml = buildSubscriptionLastHitBadge(task);
+                const lastHitBadgeHtml = buildSubscriptionLastHitBadge(task, taskName);
+                const finishedBadgeHtml = buildSubscriptionFinishedBadge(task);
+                const crossCopyMode = String(task?.cross_copy_mode || 'off').trim().toLowerCase();
+                const crossCopySourceNames = Array.isArray(task?.cross_copy_sources)
+                    ? task.cross_copy_sources.map(name => String(name || '').trim())
+                        .filter(name => name && SUBSCRIPTION_CROSS_COPY_SUPPORTED_SOURCES.includes(name))
+                    : [];
+                const crossCopyBadgeHtml = crossCopyMode !== 'off' && crossCopySourceNames.length
+                    ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/25" title="${escapeHtml('兜底：自家网盘没有新资源时才跨盘复制')}">补源：${escapeHtml(crossCopySourceNames.map(name => getSubscriptionProviderLabel(name)).join('、'))}</span>`
+                    : '';
                 const running = subscriptionState.running && subscriptionState.current_task === taskName;
                 const queued = (subscriptionState.queued || []).includes(taskName);
                 const status = running ? 'running' : (task.status || 'idle');
@@ -2368,7 +2629,9 @@
                                     <div class="flex flex-wrap items-center gap-2">
                                         <span class="text-lg font-black text-white break-all leading-tight">${escapeHtml(displayTitle)}</span>
                                         ${providerBadgeHtml}
+                                        ${crossCopyBadgeHtml}
                                         ${strictBadgeHtml}
+                                        ${finishedBadgeHtml}
                                         ${lastHitBadgeHtml}
                                     </div>
                                 </button>
@@ -2444,13 +2707,23 @@
             };
         }
 
+        function resolveSubscriptionTaskEpisodeProgress(task, taskName) {
+            const savedEpisode = resolveSubscriptionTaskSavedEpisode(taskName, task);
+            const stateEpisode = Math.max(0, parseInt(task?.last_episode || '0', 10) || 0);
+            // 目录扫描值（stats）和推进记录（last_episode）都是只增不减的「已保存到第几集」，
+            // 取大者：增量轮询只带 last_episode，若只信旧的 stats，补源落地后界面会停在旧集数。
+            const episode = savedEpisode.confirmed
+                ? Math.max(savedEpisode.episode, stateEpisode)
+                : stateEpisode;
+            return { episode, confirmed: savedEpisode.confirmed };
+        }
+
         function buildSubscriptionTaskEpisodeText(task, taskName, { introExpanded = false } = {}) {
             const totalEpisodes = Math.max(0, parseInt(task?.total_episodes || '0', 10) || 0);
-            const stateEpisode = Math.max(0, parseInt(task?.last_episode || '0', 10) || 0);
-            const savedEpisode = resolveSubscriptionTaskSavedEpisode(taskName, task);
-            const progressEpisode = savedEpisode.confirmed ? savedEpisode.episode : stateEpisode;
+            const progress = resolveSubscriptionTaskEpisodeProgress(task, taskName);
+            const progressEpisode = progress.episode;
             let suffix = '';
-            if (savedEpisode.confirmed) suffix = '（按保存文件确认）';
+            if (progress.confirmed) suffix = '（按保存文件确认）';
             else if (introExpanded && subscriptionIntroEpisodeLookupLoading[taskName]) suffix = '（正在按保存文件核对）';
             return `追更进度：E${progressEpisode}${totalEpisodes > 0 ? ` / E${totalEpisodes}` : ''}${suffix}`;
         }

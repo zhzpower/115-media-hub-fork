@@ -9,6 +9,22 @@
             };
         }
 
+        // 任务卡片上的网盘名：优先查全局 providerMeta，其次静态表，最后退回内部代号。
+        // 不要再用「不是夸克就是 115」这种判断，天翼/123/阿里会被显示成错的网盘名。
+        function resolveProviderLabel(provider) {
+            const key = String(provider || '').trim();
+            const meta = (window.providerMeta || []).find(item => String(item?.name || '') === key);
+            if (meta && meta.label) return String(meta.label);
+            const fallback = {
+                '115': '115网盘',
+                quark: '夸克网盘',
+                aliyun: '阿里云盘',
+                tianyi: '天翼云盘',
+                '123pan': '123 网盘',
+            };
+            return fallback[key] || key || '未知网盘';
+        }
+
         function normalizeResourceJobFilter(value = 'all') {
             const normalized = String(value || 'all').trim().toLowerCase();
             return ['all', 'active', 'submitted', 'completed', 'failed'].includes(normalized) ? normalized : 'all';
@@ -55,7 +71,10 @@
             const resourceActive = Number(resourceState?.job_counts?.active ?? resourceState?.stats?.active_job_count ?? pageActiveCount) || 0;
             const scraperJobs = Array.isArray(scraperJobState.jobs) ? scraperJobState.jobs : [];
             const scraperActive = Number(scraperJobState?.job_counts?.active ?? getScraperJobCounts(scraperJobs).active ?? 0) || 0;
-            return resourceActive + scraperActive;
+            const crossCopyActive = typeof window.getCrossCopyActiveCount === 'function'
+                ? Number(window.getCrossCopyActiveCount() || 0)
+                : 0;
+            return resourceActive + scraperActive + crossCopyActive;
         }
 
         function hasActiveScraperJobs() {
@@ -99,9 +118,13 @@
             if (!container) return;
             const resourceCounts = getResourceJobDisplayCounts(resourceState.jobs || []);
             const scraperCounts = getScraperJobDisplayCounts(scraperJobState.jobs || []);
+            const crossCopyCounts = typeof window.getCrossCopyJobCounts === 'function'
+                ? window.getCrossCopyJobCounts()
+                : { total: 0, active: 0 };
             const options = [
                 { value: 'resource', label: '导入任务', count: resourceCounts.total },
                 { value: 'scraper', label: '刮削任务', count: scraperCounts.total },
+                { value: 'cross_copy', label: '跨盘复制', count: crossCopyCounts.total },
             ];
             container.innerHTML = options.map(option => `
                 <button
@@ -111,13 +134,19 @@
                 >${escapeHtml(option.label)} (${escapeHtml(String(option.count))})</button>
             `).join('');
             const clearMenu = document.getElementById('resource-job-clear-menu');
-            clearMenu?.classList.toggle('hidden', taskCenterTab !== 'resource' && taskCenterTab !== 'scraper');
+            clearMenu?.classList.toggle('hidden', !['resource', 'scraper', 'cross_copy'].includes(taskCenterTab));
+            const newCopyBtn = document.getElementById('cross-copy-new-btn');
+            newCopyBtn?.classList.toggle('hidden', taskCenterTab !== 'cross_copy');
             renderTaskCenterClearMenu();
             const note = document.getElementById('resource-job-modal-note');
             if (note) {
-                note.textContent = taskCenterTab === 'scraper'
-                    ? '刮削任务会记录每次执行的重命名进度；文件列表默认折叠，可展开查看每个文件状态。'
-                    : '任务列表按创建时间倒序显示，每页 10 条；筛选后可使用页码翻阅记录。';
+                if (taskCenterTab === 'scraper') {
+                    note.textContent = '刮削任务会记录每次执行的重命名进度；文件列表默认折叠，可展开查看每个文件状态。';
+                } else if (taskCenterTab === 'cross_copy') {
+                    note.textContent = '跨盘复制在后台执行：先取源网盘下载直链，再上传到目标网盘；目标网盘支持秒传时零上传。可随时取消或重试。';
+                } else {
+                    note.textContent = '任务列表按创建时间倒序显示，每页 10 条；筛选后可使用页码翻阅记录。';
+                }
             }
         }
 
@@ -126,14 +155,17 @@
             if (!menu) return;
             const isScraperTab = taskCenterTab === 'scraper';
             const isResourceTab = taskCenterTab === 'resource';
+            const isCrossCopyTab = taskCenterTab === 'cross_copy';
             const open = resourceJobClearMenuOpen;
-            const label = isScraperTab ? '清空刮削' : '清空';
+            // 跨盘复制的三种收口（成功 / 失败 / 已取消+已跳过）语义和另外两块不一样，
+            // 标签跟着改，别让用户以为"清空已回退"也能用在这。
+            const label = isScraperTab ? '清空刮削' : (isCrossCopyTab ? '清空复制' : '清空');
             const completedLabel = '清空已完成';
             const failedLabel = isScraperTab ? '清空异常' : '清空失败';
-            const terminalLabel = isScraperTab ? '清空已回退' : '清空完成+失败';
-            const completedAction = isScraperTab ? 'clearCompletedScraperJobs' : 'clearCompletedResourceJobs';
-            const failedAction = isScraperTab ? 'clearFailedScraperJobs' : 'clearFailedResourceJobs';
-            const terminalAction = isScraperTab ? 'clearRollbackScraperJobs' : 'clearTerminalResourceJobs';
+            const terminalLabel = isScraperTab ? '清空已回退' : (isCrossCopyTab ? '清空已结束' : '清空完成+失败');
+            const completedAction = isScraperTab ? 'clearCompletedScraperJobs' : (isCrossCopyTab ? 'clearCompletedCrossCopyJobs' : 'clearCompletedResourceJobs');
+            const failedAction = isScraperTab ? 'clearFailedScraperJobs' : (isCrossCopyTab ? 'clearFailedCrossCopyJobs' : 'clearFailedResourceJobs');
+            const terminalAction = isScraperTab ? 'clearRollbackScraperJobs' : (isCrossCopyTab ? 'clearTerminalCrossCopyJobs' : 'clearTerminalResourceJobs');
             menu.innerHTML = `
                 <button id="resource-job-clear-toggle" type="button" onclick="toggleResourceJobClearMenu()" class="resource-job-modal-action resource-job-clear-toggle" aria-haspopup="menu" aria-expanded="${open ? 'true' : 'false'}">${escapeHtml(label)}</button>
                 <div id="resource-job-clear-dropdown" class="resource-job-clear-dropdown ${open ? '' : 'hidden'}" role="menu" aria-label="清理任务记录">
@@ -143,7 +175,7 @@
                 </div>
             `;
             syncResourceJobClearMenuState();
-            if (!isResourceTab && !isScraperTab) closeResourceJobClearMenu();
+            if (!isResourceTab && !isScraperTab && !isCrossCopyTab) closeResourceJobClearMenu();
         }
 
         function renderResourceJobFilters(counts) {
@@ -196,7 +228,7 @@
             if (filter === 'completed') return '当前没有已完成的刮削记录。';
             if (filter === 'failed') return '当前没有异常刮削任务。';
             if (filter === 'rollback') return '当前没有已回退刮削任务。';
-            return '还没有刮削任务，在刮削管理里执行重命名后会出现在这里。';
+            return '还没有刮削任务，在「文件管理」里执行重命名后会出现在这里。';
         }
 
         function getScraperJobStatusLabel(status) {
@@ -306,7 +338,7 @@
                 const jobId = Number(job.id || 0) || 0;
                 const progress = getScraperJobProgress(job);
                 const expanded = scraperJobExpanded.has(jobId);
-                const providerLabel = String(job.provider || '') === 'quark' ? '夸克' : '115';
+                const providerLabel = resolveProviderLabel(job.provider);
                 const canRollback = !!job.can_rollback;
                 const rollbackLabel = canRollback ? '回退' : '不可回退';
                 const actionCount = Array.isArray(job.actions) ? job.actions.length : 0;
@@ -428,6 +460,10 @@
             const counts = getResourceJobDisplayCounts(jobs);
             if (!container) return;
 
+            if (taskCenterTab === 'cross_copy') {
+                if (typeof window.renderCrossCopyJobs === 'function') window.renderCrossCopyJobs();
+                return;
+            }
             if (taskCenterTab === 'scraper') {
                 renderScraperJobs();
                 return;
@@ -587,17 +623,34 @@
 
         function syncResourceJobClearMenuState() {
             const isScraperTab = taskCenterTab === 'scraper';
-            const jobCounts = isScraperTab ? getScraperJobDisplayCounts(scraperJobState.jobs || []) : getResourceJobCounts(resourceState.jobs || []);
-            const completedCount = Number(isScraperTab ? jobCounts.completed ?? 0 : resourceState?.stats?.completed_job_count ?? jobCounts.completed ?? 0);
-            const failedCount = Number(isScraperTab ? jobCounts.failed ?? 0 : resourceState?.stats?.failed_job_count ?? jobCounts.failed ?? 0);
+            const isCrossCopyTab = taskCenterTab === 'cross_copy';
+            const crossCopyCounts = isCrossCopyTab && typeof window.getCrossCopyJobCounts === 'function'
+                ? window.getCrossCopyJobCounts()
+                : {};
+            const jobCounts = isCrossCopyTab
+                ? crossCopyCounts
+                : (isScraperTab ? getScraperJobDisplayCounts(scraperJobState.jobs || []) : getResourceJobCounts(resourceState.jobs || []));
+            const completedCount = Number(isCrossCopyTab
+                ? (jobCounts.completed ?? 0)
+                : (isScraperTab ? jobCounts.completed ?? 0 : resourceState?.stats?.completed_job_count ?? jobCounts.completed ?? 0));
+            const failedCount = Number(isCrossCopyTab
+                ? (jobCounts.failed ?? 0)
+                : (isScraperTab ? jobCounts.failed ?? 0 : resourceState?.stats?.failed_job_count ?? jobCounts.failed ?? 0));
             const rollbackCount = Number(isScraperTab ? jobCounts.rollback ?? 0 : 0);
-            const terminalCount = completedCount + failedCount + rollbackCount;
+            // 跨盘复制的"已结束"包含 成功 + 失败 + 已取消 + 已跳过，
+            // 服务端 counts.terminal 就是这个口径，别在前端重新加一遍。
+            const terminalCount = isCrossCopyTab
+                ? Number(jobCounts.terminal ?? (completedCount + failedCount
+                    + Number(jobCounts.cancelled || 0) + Number(jobCounts.skipped || 0)))
+                : completedCount + failedCount + rollbackCount;
 
             const toggleBtn = document.getElementById('resource-job-clear-toggle');
             if (toggleBtn) {
                 toggleBtn.textContent = isScraperTab
                     ? (terminalCount > 0 ? `清空刮削（${terminalCount}）` : '清空刮削')
-                    : (terminalCount > 0 ? `清空（${terminalCount}）` : '清空');
+                    : (isCrossCopyTab
+                        ? (terminalCount > 0 ? `清空复制（${terminalCount}）` : '清空复制')
+                        : (terminalCount > 0 ? `清空（${terminalCount}）` : '清空'));
                 toggleBtn.disabled = terminalCount <= 0;
                 toggleBtn.classList.toggle('btn-disabled', terminalCount <= 0);
             }
@@ -621,9 +674,10 @@
             const terminalBtn = document.getElementById('resource-clear-terminal-btn');
             if (terminalBtn) {
                 const terminalButtonCount = isScraperTab ? rollbackCount : terminalCount;
+                const terminalLabel = isScraperTab ? '清空已回退' : (isCrossCopyTab ? '清空已结束' : '清空完成+失败');
                 terminalBtn.textContent = terminalButtonCount > 0
-                    ? (isScraperTab ? `清空已回退（${terminalButtonCount}）` : `清空完成+失败（${terminalButtonCount}）`)
-                    : (isScraperTab ? '清空已回退' : '清空完成+失败');
+                    ? `${terminalLabel}（${terminalButtonCount}）`
+                    : terminalLabel;
                 terminalBtn.disabled = terminalButtonCount <= 0;
                 terminalBtn.classList.toggle('btn-disabled', terminalButtonCount <= 0);
             }
@@ -697,6 +751,31 @@
 
         async function clearRollbackScraperJobs() {
             await clearScraperJobs('rollback');
+        }
+
+        /** 清空跨盘复制的任务记录（只删记录，不删网盘文件、不动在跑的任务）。 */
+        async function clearCrossCopyJobRecords(scope = 'terminal') {
+            closeResourceJobClearMenu();
+            // 实际清空逻辑在 cross_copy/ui.js（那边才知道 counts 与刷新）。
+            // 这里只做任务中心这一层的收尾，不能同名导出，否则会遮住它、自己调自己。
+            if (typeof window.clearCrossCopyJobs !== 'function') return;
+            await window.clearCrossCopyJobs(scope);
+            if (taskCenterTab === 'cross_copy') {
+                renderTaskCenterTypeTabs();
+                renderResourceJobs();
+            }
+        }
+
+        async function clearCompletedCrossCopyJobs() {
+            await clearCrossCopyJobRecords('completed');
+        }
+
+        async function clearFailedCrossCopyJobs() {
+            await clearCrossCopyJobRecords('failed');
+        }
+
+        async function clearTerminalCrossCopyJobs() {
+            await clearCrossCopyJobRecords('terminal');
         }
 
         function applyScraperJobsState(data) {
@@ -787,11 +866,15 @@
                 lockPageScroll();
                 syncResourceJobClearMenuState();
                 renderTaskCenterTypeTabs();
-                if (taskCenterTab === 'scraper') {
+                if (taskCenterTab === 'cross_copy') {
+                    void window.fetchCrossCopyJobs?.({});
+                } else if (taskCenterTab === 'scraper') {
                     void fetchScraperJobsState();
+                    void window.fetchCrossCopyJobs?.({ silent: true });
                 } else {
                     void fetchResourceJobsPage({ status: resourceJobFilter, reset: true });
                     void fetchScraperJobsState({ silent: true });
+                    void window.fetchCrossCopyJobs?.({ silent: true });
                 }
             } else {
                 closeResourceJobClearMenu();
@@ -810,4 +893,7 @@
             clearCompletedScraperJobs,
             clearFailedScraperJobs,
             clearRollbackScraperJobs,
+            clearCompletedCrossCopyJobs,
+            clearFailedCrossCopyJobs,
+            clearTerminalCrossCopyJobs,
         });

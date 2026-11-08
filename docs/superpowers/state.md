@@ -2,85 +2,98 @@
 
 > 这是**每次会话开头唯一需要完整阅读**的状态文件，目标 ≤80 行。
 > 最近交接条目：`docs/superpowers/handoff.md`；历史条目：`docs/superpowers/handoff-archive.md`
-> （通常不用读，`rg "关键词" docs/superpowers/handoff-archive.md` 按需检索）。
 > 长期不变的架构与产品口径：`docs/superpowers/conventions.md`。
 >
-> 维护方式：只写“现在是什么状态”，不写历史。有实质进展或发布后更新本文件，
-> 历史过程写进 `handoff.md` 条目。
+> 维护方式：只写「现在是什么状态」，不写历史。有实质进展或发布后更新本文件。
 
 ## 基线
 
-- **更新日期**: 2026-10-08
-- **分支**: `main`，与 `origin/main` 一致（接收夹解耦批已推送）
-- **版本**: `0.14.2`（`version.json` 是唯一真源，与 `CHANGELOG.md` 顶部一致；0.14.2 覆盖「115 写操作受理 + 回验落地」与「文件夹监控页手机端排版」两批，发布元数据在未提交改动里）
-- **最近提交**: `35da703` Decouple inbox tasks from folder monitoring per provider（2026-10-08，接收夹解耦批 + 0.14.0 发布元数据，已推送）
-- **工作区**: 未提交改动 = **0.14.2 发布批**（① 115 写操作「受理 + 回验落地」修复：`app/providers/pan115.py` 忙响应退避重试 + `move_proid` 查进度 + 逐条回验父目录 / 名字，`app/services/scraper.py`、`app/services/quick_import.py` 没确认落地就不排 STRM 同步、不删接收夹源目录，条目留接收夹等下一轮，spec：`docs/superpowers/specs/2026-10-08-115-move-task-acceptance.md`；② 文件夹监控页手机端排版：新增按钮跟标题同行、两张卡片简介收进「i」弹窗、软键盘弹出时任务弹窗钉在可视视口内；③ 0.14.1 的广告 STRM 修复也在未提交里，见 `CHANGELOG.md` 的 0.14.1 / 0.14.2 两段）。接收夹解耦批（含 0.14.0 元数据）已在 **`35da703`** 推送，详细内容见该提交与 `handoff.md` 历史条目。
+- **更新日期**: 2026-11-02（0.15.12：订阅磁力离线兜底）
+- **分支**: `main`，0.15.1 ~ 0.15.11 已推送；**0.15.12 已改版本号待推送**；tag 最新 `v0.15.11`，Docker 镜像同版本由 GitHub Actions 自动构建（测试不绿就不构建）
+- **版本**: `0.15.12`（2026-11-02：订阅任务新增磁力 / 电驴离线兜底，作为「本盘转存 → 跨盘补源 → 磁力离线」的最后一层，全局开关默认关；候选按「能补的缺集数」排序而非发布时间；死种落失效链接缓存不再重试；候选全失败与盘搜无候选两条路径都不会整季重下）
+- **CI**: 单一工作流 `.github/workflows/ci.yml`（`docker-release.yml` 已并入并移除），**限定 `paths: version.json`，只在发版推送时触发**：`test` job 跑 `compileall` + 全量 `node --check` + `scripts/run_tests.py`，`build-and-push` 用 `needs: test` 挂在后面（`workflow_dispatch` 有 `publish` 开关，关掉只跑测试）。日常开发验证只用本机 `scripts/check.sh`，不要等 CI
+- **本地不入库文件**: `AGENTS.md` / `CLAUDE.md` / `.workbuddy/` / `.claude/` / `.worktrees/` 是本机开发用，**按约定不入库**。任何测试/代码读它们前必须判存在（`test_modules_doc` 已这么做），否则干净 clone 跑测试必挂。
+- **运行环境**: `docker compose` 服务名 `115-media-hub-test`（应用本体），端口 18080；`/app/storage` 已映射到宿主机 `/Users/xianer/Documents/docker/115strmxianer/storage`（virtiofs，空间读数正常）。挂载路径与端口已改为从根目录 `.env` 读取（模板 `.env.example`），本机 `.env` 写的是原来的绝对路径
+- **最近提交**: `f6e7f09` 修磁力兜底排序带出的两个问题（上报挂错资源、全高清误判整季包）；其前 `9d4297e` 挑包排序、`74fe7c4` 审查修复、`bfd56f5` 功能本体；再前 `3196a86` 发版 0.15.11 已推送、tag `v0.15.11`
+- **工作区**: 0.15.12 发版四件套（`version.json` / `CHANGELOG.md` / `README.md` / `state.md` / `handoff.md`）已改，待 push → tag → release；仓库根无探针残骸
+
+
 
 ## 最近一次验证
 
-- `version.json` 解析通过且与 `CHANGELOG.md` 顶部版本号一致（`0.14.2`）；完整 `unittest discover -s tests -p 'test_*.py'` **1249 项零失败**（2026-10-08，109s；含本次手机端排版新增的 `tests.test_quick_import_frontend.MonitorMobileLayoutTest` 2 项）；`scripts/check.sh --all`、`compileall app main.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算（32510/32768）均通过。容器镜像版本走 `Dockerfile` 的 `APP_VERSION` 构建参数（默认 `dev`），无写死版本需要同步。
-- 完整 `unittest discover -s tests -p 'test_*.py'` **1247 项零失败**（2026-10-08，115 写操作「受理 + 回验落地」：`pan115._call_115_write_with_retry`（忙响应 1/2/4/8 秒退避）/ `wait_115_move_progress` / `wait_115_writes_landed`（逐条回验，超 50 条按进度兜底）/ `get_115_file_info` 补 `parent_id`+`is_dir`；`scraper` 的搬运 / 改名与整理任务三步批量按 `landing` 收尾、未落地转 `needs_reconcile`；`quick_import` 待落地留条不排同步不删源。108s；新增 `tests.test_115_list_pagination.Pan115MoveAcceptanceTest` 11 项、`tests.test_scraper_monitor_sync.ScraperMoveLandingTest` 3 项、`tests.test_quick_import` 1 项；`scripts/check.sh --all`、`compileall app main.py`、`git diff --check`、`handoff.md` 体积预算（31780/32768）均通过。**实盘只做过只读探测，未在真实账号重放写入**）。
-- 完整 `unittest discover -s tests -p 'test_*.py'` **1231 项零失败**（2026-10-08，0.14.1 发布前复跑：广告名不再生成本地 STRM + 广告识别扩展叠后缀 / 裸域名 / `other` 扩展名，107s）；`version.json` 解析通过且与 `CHANGELOG.md` 顶部版本号（`0.14.1`）一致；`compileall app main.py`、`git diff --check`、`handoff.md` 体积预算（32548/32768）均通过。
-- `scripts/check.sh tests.test_monitor_dir_scan tests.test_scraper_batch_organize tests.test_scraper_monitor_sync tests.test_tree_streaming_sync tests.test_tree_tasks tests.test_monitor_dir_rescan tests.test_monitor_runs tests.test_monitor_log_readability tests.test_modules_doc` **428 项零失败**（2026-10-08，推广话术假视频不再生成 STRM + 广告识别扩到 `.mkv.strm` / `.DOC`：`app/services/scraper.py` 新增 `SCRAPER_STRIPPABLE_EXTENSIONS` / `_strip_scraper_compound_extensions` / `_SCRAPER_AD_NAME_DOMAIN_RE`，`_is_scraper_promotional_only` 先剥后缀链再判残留，`_is_scraper_ad_file` 的 `other` 分支纳入「整段只有推广话术」；`app/services/monitor.py` 扫描跳过广告文件并计 `skipped_ad_files`、`app/core.py`「生成汇总」补「（含广告 N）」、`monitor_changes._file_passes_filters` 与 `tree._scan_tree_text` 同口径；`tests.test_scraper_batch_organize` 新增 2 项、`tests.test_monitor_dir_scan` 新增 1 项）。
-- `scripts/check.sh --all` 全量 **1228 项零失败**（2026-10-08，0.14.0 发布前复跑：接收夹按网盘隔离三层 + 落盘宽限重扫 + 发布元数据，106s；`compileall app main.py cli.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算 32502/32768 均通过）。
-- `scripts/check.sh --all` 全量 **1212 项零失败**（2026-10-08，非 115 接收夹整理分发链路修复：`app/services/scraper.py` 的 `resolve_scraper_dest_folder_id` 从「非 115 直接抛错」改成通用实现——115 走分页版 `resolve_115_folder_id_by_path`，其他网盘走各自 provider 的 `resolve_folder_id_by_path`，找不到抛带完整路径的错；接收夹一进场就要用它解析接收目录 `base_rel` 与每个分发目标 `scan_rel` 的 cid，所以此前夸克/天翼/123/阿里接收夹一运行就报「目标路径操作当前仅支持 115」整轮失败；`app/services/quick_import.py` 的 `_dispatch_organized_entry` 另外两处漏传 `provider`（目标无同名文件夹时的搬运、并入已有文件夹前列同名）会退回默认 115，用非 115 的文件 ID 调 115 接口，一并补上。`tests.test_scraper_path_ops` 2 项断言改写；`tests.test_quick_import` 新增 2 项：夸克接收夹分发走夸克搬运、散文件并入已有文件夹按夸克列目录；`compileall app main.py`、`git diff --check`、`handoff.md` 体积预算 32526/32768 均通过）。
-- `scripts/check.sh --all` 全量 **1209 项零失败**（2026-10-08，目录选择弹窗修正 + 新建文件夹：`templates/partials/modals/monitor.html` 的 h3 补 `id="monitor-folder-modal-title"`（此前缺 id，`index.js` 里的 provider 标题从未生效，夸克接收夹也显示「选择 115 监控文件夹」）、路径标签改 `id="monitor-folder-path-label"` 并按目标显示「当前监控路径 / 当前接收夹路径 / 当前分发目标」、新增 `monitor-folder-create-name` + `monitor-folder-create-btn`；`static/js/index.js` 新增 `setMonitorFolderCreateBusy` / `createMonitorFolderInCurrent()`（复用 `window.createResourceFolder(cid, name, { provider: monitorFolderProvider })`，建完清分支缓存、自动进入并提示点「选择当前目录」）与 `showMonitorNameHelp()`（非 115 接收夹不再提 webhook 地址）；`static/js/modules/app/boot.js` 补新建输入框回车提交；`tests.test_monitor_run_frontend` 新增 `MonitorFolderPickerTest` 4 项；`compileall app main.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算 30952/32768 均通过）。
-- `scripts/check.sh --all` 全量 **1205 项零失败**（2026-10-07，两块任务列表的「i」说明各弹各的：`static/js/index.js` 新增 `INBOX_HELP_HTML`（接收夹链路：分类前的中转文件夹 / 立即整理并分发 / 每个网盘只能有一个 / 只搬运不生成 STRM / 整理节流 / 明确「文件夹监控是纯扫描，不会替你整理」），`showMonitorHelp(kind = 'scan')` 按 `kind === 'inbox'` 分派标题与正文；`templates/partials/pages/monitor_about.html` 两个按钮分别传 `'inbox'` / `'scan'` 并各自补 `aria-label` / `title`；`tests.test_monitor_run_frontend` 断言两个 onclick 变体 + 两份文案，新增 `test_inbox_help_talks_about_inbox_not_scan`；`compileall app main.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算 32760/32768 均通过）。
-- `scripts/check.sh --all` 全量 **1204 项零失败**（2026-10-07，非 115 接收夹的 webhook 对齐 + 任务名示例文案：弹窗里「推送地址」整块（地址 + 复制 + 油猴脚本说明）跟着开关一起收起、只留「立即整理并分发」，任务卡片简介改成「非 115 网盘不支持 Webhook」；服务端 `ensure_inbox_task` 归一化清掉非 115 接收夹的 `webhook_enabled`，`/webhook/{任务名}` 对非 115 接收夹直接 400；`syncMonitorNameHint()` 让任务名示例跟着类型走（接收夹「例如：接收」，非 115 带网盘名，扫描任务仍是「例如：自存影视」），非 115 接收夹的标签退回「任务名」；新增 `test_non_115_inbox_cannot_keep_webhook_enabled` / `test_rejects_webhook_for_non_115_inbox` / `test_monitor_name_hint_follows_task_type`；`compileall app main.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算均通过）。
-- `scripts/check.sh --all` 全量 **1201 项零失败**（2026-10-07，两块任务列表各自新增、弹窗去掉「任务类型」下拉：类型改由入口决定——`static/js/index.js` 新增模块变量 `monitorFormType`（`openNewMonitorTask`=scan / `openNewInboxTask`=inbox / `editMonitorTask` 沿用任务原类型），`currentMonitorFormData` / `monitorFormTaskType` 改读它，删掉 `syncMonitorTaskTypeOptions`；`templates/partials/modals/monitor.html` 删类型下拉与 `monitor-task-type-hint`；`templates/partials/pages/monitor_about.html` + `static/css/index.css` 新增 `.monitor-head-actions--solo`，把「新增接收夹」按钮从整条宽度收成内容宽度右对齐；`tests.test_quick_import_frontend` 类型锁用例改为断言「弹窗里没有 `monitor_task_type`」；`docs/superpowers/modules.md` 同步入口口径。`compileall app main.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算 32518/32768 均通过）。
-- `scripts/check.sh --all` 全量 **1201 项零失败**（2026-10-07，接收夹新增先选网盘 + webhook 只给 115 + 新建任务不再显示已有运行状态：`static/js/index.js` 新增 `inboxProvidersTaken` / `renderMonitorInboxProviderHint`（占用网盘 `disabled` + 说明，新建默认落到空闲网盘）/ `monitorWebhookProviderSupported`（非 115 接收夹的 webhook 开关禁用并说明可用手动 / 定时替代），`renderInboxTaskStatus` 无任务名时只渲染占位说明、`refreshInboxTaskStatus` 按 `editingMonitorName` 取 per-inbox 状态，`currentMonitorFormData` 落库前把非 115 接收夹的 `webhook_enabled` 清成 false；`templates/partials/modals/monitor.html` 把网盘选择移到共用路径框前面并新增 `monitor-inbox-provider-row` / `webhook-provider-hint`；`tests.test_quick_import_frontend` 新增 3 项用例；`compileall app main.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算 32706/32768 均通过）。
-- `scripts/check.sh --all` 全量 **1198 项零失败**（2026-10-07，文件夹监控任务弹窗去掉 webhook 开关下方的大块参数说明、只留开关旁的「i」提示按钮：`templates/partials/modals/monitor.html` 删 `#webhook-hint`、`static/js/index.js` 删 `refreshWebhookHint()`、`boot.js` 改调 `renderMonitorWebhookUrl()`、`static/css/index.css` 删 `.monitor-webhook-hint` 样式；`tests.test_quick_import_frontend` 同步改写；`compileall app main.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算 32098/32768 均通过）。
-- `scripts/check.sh --all` 全量 **1198 项零失败**（2026-10-07，接收夹改「每个网盘一个」：内置「接收」保留为 115 的接收夹、其他网盘可新增；`app/core.py` 按 provider 去重 + `get_inbox_tasks` / `get_inbox_task(name=)`，`app/services/quick_import.py` 的 build / validate / `is_quick_import_savepath` / `run_quick_import` / `get_quick_import_status` 全部按接收夹区分，`app/routes/monitor.py` webhook 按任务名分派；新增 `tests.test_quick_import.MultiInboxFanoutTest` 4 项 + `test_each_provider_keeps_its_own_inbox` + `get_inbox_task` 按名字取；`tests.test_quick_import_frontend` 类型锁 / 新增接收夹用例改写；`compileall app main.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算 32764/32768 均通过）。
-- `scripts/check.sh --all` 全量 **1192 项零失败**（2026-10-07，监控自动整理残留清理 + 接收夹跨盘提示：结论行去掉「自动整理」列、`monitor_changes` 空转的「新增媒体条目」产线整段删除、接收夹目标跨盘时校验明确提示；`tests.test_monitor_log_readability` / `tests.test_quick_import` / `tests.test_scraper_monitor_sync` / `tests.test_monitor_dir_scan` 同步改写；`compileall app main.py cli.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算均通过）。
-- `scripts/check.sh --all` 全量 **1196 项零失败**（2026-10-07，接收夹多网盘解耦 + 监控回归纯扫描 + 订阅自理整理：`tests.test_quick_import` / `tests.test_monitor_dir_scan` / `tests.test_scraper_batch_organize` / `tests.test_subscription_manual_offline` / `tests.test_cli_payloads` / `tests.test_scraper_monitor_sync` / `tests.test_quick_import_frontend` 等均更新；`compileall app main.py cli.py`、改动 JS `node --check`、`git diff --check`、`handoff.md` 体积预算 31529/32768 均通过）。
-- `scripts/check.sh --all` 全量 **1187 项零失败**（2026-10-07，115 离线入库宽限期重扫：`app/services/subscription_task_runner.py` 新增 `_wait_for_subscription_offline_staging_meta()`，完成判定后宽限期重扫中转目录（30 秒 / 每 10 秒一次 / 最多 3 次）；失败详情补「已等待 N 秒」）。
-- `scripts/check.sh --all` 全量 **1185 项零失败**（2026-10-07，提交前复跑：包含订阅「扫描链接」多条粘贴与 `check.sh` 的 `handoff.md` 体积预算闸门；`compileall`、改动 JS `node --check`、`handoff` 预算 31441/32768 字节、`git diff --check` 均通过）。
-- `scripts/check.sh tests.test_modules_doc tests.test_rotate_handoff` **14 项零失败**（2026-10-07，`check.sh` 新增 `handoff.md` 体积预算闸门）：`bash -n scripts/check.sh` 通过；闸门红色路径实测（追加交接条目后 33522 > 32768 即失败，`HANDOFF_BUDGET_BYTES=1000` 同样返回退出码 1）、绿色路径实测（轮转后 31441 字节，退出码 0）；`rotate_handoff.py` 轮转后条目数 19 + 334 = 353 与轮转前一致；`git diff --check` 通过。
-- `scripts/check.sh --all` 全量 **1185 项零失败**（2026-10-07，新增一键验证脚本 + `backup/` 移出仓库 + AGENTS.md「长行搜索必须 `--max-columns 300`」；脚本内同时跑 `compileall`、改动 JS 的 `node --check`、`git diff --check`）。
-- 完整 `unittest discover -s tests -p 'test_*.py'` **1185 项零失败**（2026-10-07，订阅「扫描链接」支持一次粘贴多条：前端多条解析 / 提取码分段、后端 `links[]` 入队 / 去重 / 部分失败、队列批量只 kick 一次）；`compileall app main.py`、改动 JS `node --check`、`git diff --check` 通过。
-- 完整 `unittest discover -s tests -p 'test_*.py'` **1172 项零失败**（2026-10-06，0.13.4 集数识别修复：破折号 + 空格两种末尾裸数字）；`version.json` 解析通过且与 `CHANGELOG.md` 顶部版本号一致；`compileall app main.py`、`git diff --check` 通过。
-- 完整 `unittest discover -s tests -p 'test_*.py'` **1169 项零失败**（2026-10-06，「`剧名/Season NN` 不再重复套层」修复）；`compileall app main.py`、`git diff --check` 通过。
-- 完整 `unittest discover -s tests -p 'test_*.py'` **1165 项零失败**（2026-10-06，0.13.2 影视广告识别补充整句式推广话术与“伪装视频”判定）；
-  `compileall app main.py`、`git diff --check` 通过。
-- 完整 `unittest discover -s tests -p 'test_*.py'` **1163 项零失败**（2026-10-04，0.13.1 接收夹同片多版本合并）；
-  另有 `tests.test_quick_import` / `test_scraper_batch_organize` / `test_scraper_folder_reuse` 单跑通过；`version.json` 解析与 CHANGELOG 顶部版本号一致。
-- 完整 `unittest discover -s tests -p 'test_*.py'` **1142 项零失败**（2026-09-29，随 0.13.0 元数据同步）。这是当时的快照，不是长期基线，改动后需重跑。
-- `compileall app main.py`、改动 JS `node --check`、`git diff --check` 通过。
-- **未验证**：Docker 重建后的容器页面，以及真实 115 账号重跑；结论只能按“单元/静态通过、实盘待验”表述。
+- **0.15.12 发版前**（2026-11-02）：`tests.test_subscription_magnet_offline_fallback` **32 条零失败**（新增功能 + 排序 + 上报一致性）；订阅相关 7 模块（磁力兜底 / 跨盘补源 / 手动离线 / UI / modules_doc / 离线清理 / 命中冷却）**203 条零失败**；`scripts/check.sh --changed` 全通过（compileall + `node --check` + `git diff --check` + handoff 体积 31755/32768）。**未在容器内跑全量**（本机沙箱对 unlink 有拦截，全量里依赖临时目录清理的模块会假失败）。真机验证项见待办 A-10。
+- **0.15.11 发版前**（2026-10-31）：`scripts/run_tests.py --changed` **2118 条零失败**（142.9s）；`test_servarr_api` 由 36 条扩到 **49 条零失败**，新增 PUT /movie 两条、command 三条、episode 一条、删除精确匹配两条、剧集落点与 slug 三条、TMDB 失败 502 两条、回退旧保存目录一条。作者原分支是 **36 条挂 6 条**（改契约没改断言）。**未在容器内跑全量**。
+- **0.15.10 发版前**（2026-10-26）：新增 `tests/test_subscription_hit_cooldown.py` **24 条零失败**；订阅相关 8 模块 **212 条零失败**（含 `test_servarr_api` / `test_subscription_ui_frontend` / `test_subscription_cross_copy`）；`compileall` / `node --check ui.js` / `git diff --check` 通过。另用真实函数跑 4 天时间线模拟（日更剧、每集 20:30 上线）：命中后自动查询从每天 12 次降到 3 次，每集仍在上线后 2 小时内命中，没有「冷却挡掉下一集」。**未在容器内跑全量**。
+- **0.15.9 发版前全量**（2026-10-25）：`scripts/check.sh --changed` **699 条零失败**，其中 `test_cross_copy_organize` + `test_cross_copy_jobs` 137 条零失败、新增 11 条回归（触发参数与订阅导入一致、先改名再触发、无监控任务时写警告、改名失败仍触发、订阅任务已删仍触发、非 115 不触发、文件夹触发 / 手动不触发、停用不谎报、未配置不触发）。**未在容器内跑**。
+- **0.15.8 发版前全量**（2026-10-24）：本机 `scripts/check.sh --all` **2034 条零失败**（149s），新增 2 条回归：`test_resume_non_aligned_offset_rewinds_to_segment_boundary`（坏断点回退后照常续完并上传，`start_offset` 落在段边界）、`test_note_downloaded_snaps_to_segment_boundary`（`note_downloaded` 只记栅格值）。**未在容器内跑**。
+- **0.15.7 发版前全量**（2026-10-23）：容器内 `scripts/check.sh --all --container` **2032 条零失败**，修复测试抖动后**连跑 9 次**均零失败（CI 跑的是同一条）。其中新增 `test_cross_copy_progress`（24 条）与 `test_notify_cross_copy_subscription`（6 条）钉住进度回写与通知合并。
+- **0.15.6 发版前全量**（2026-10-23）：容器内 `scripts/test_in_container.sh` **1991 条零失败**（61.2s），也就是 CI 里跑的同一条命令；`node --check` 全量 33 个 JS 通过；`version.json` 变更检测用本地两段真实历史分别得到 `true` / `false`；工作流 YAML 经解析确认 `needs` / 条件 / 输出链正确。
+- **订阅补源真机跑通（2026-10-22，`origin=subscription` 三条任务，用户中途手动取消）**：115 任务「光阴之外」（本盘已到 E41）一次跑出 3 条补源任务 `id=12/13/14`，`target_savepath=115连载中/光阴之外 (2025)/Season 01`，文件名 `S01E42/43/44.mp4`——**分享里 11 个文件只转存并注册了缺的 3 集**，说明「转存即挑缺集」生效。夸克中转目录 `/云下载/跨盘中转/光阴之外` 里正好只有这 3 个文件。取消后 `id=12/13` 保留 `resume_json`（断点可续传）、`id=14` 未开始；本机暂存留 2 个 `.part` 共 214MB。**「复制完成 + 中转副本被删」这一段仍缺一次完整真机**（用户主动中断）。附带发现 `/app/config/cross_copy_tmp` 有 3 个 10-21 的旧 `.part` 共 5.7GB（历史测试残留，与本次无关）。
+- 补源模块单跑 `test_subscription_cross_copy` **78 条零失败**（含 `TestMissingEpisodeSelection` / `TestStagingCleanup` / `TestStageSharePrecision`）。
+- 容器内实测补源搜索（「光阴之外」，provider=quark）：修复前 275 条候选按集数排序，TOP3 是 3 条 score 44 的 TG 日报贴 + 《凡人修仙传》；修复后过滤出 55 条，TOP15 全是《光阴之外》，TOP1 为 score 98 / E44（本盘 E41，正是缺的集）。
+- 本机 8 模块 284 条零失败（`test_local_storage` / `test_settings_storage_ui` / `test_settings_layout_frontend` / `test_settings_notify_ui` / `test_modules_doc` / 复制引擎三件）。
+- 容器内实测：挂 `/app/storage` 后自动进候选列表；空盘自动建 `cross_copy_tmp`；`/mnt/hdd`（宿主机路径）与 `/tmp/foo`（容器层）均被拒并给出挂载指引。
+- **回归钉**：`TestResumeBootstrapChain`（首跑失败留断点 → 重跑零 Range 请求、跳过下载直接上传）、`TestResumeStateForDb`（含 on_part_done 闭包能落库）、并行 1/3/8 三元结果相等、失败/取消保留临时文件；**CLI `cross-copy` 命令组**（宿主机场，不进镜像：`capabilities` / `create` / `list|cancel|retry|delete|clear [--scope]`）payload 级测试钉住。
+- **订阅补源自动链路模拟验证通过**（真实夸克分享 + 合成 115 订阅任务）：分享解析 → 注册 `origin=subscription` → 复制到 115 **落地 SHA1 逐字节一致** → 中转副本被删、夸克原片完好（转存自己分享被平台 404 拦下属规则，生产是他人分享不受影响）。
+- **监控目录联动验证通过**：临时监控任务指向 115/跨盘复制测试/监控联动 → 跨盘复制影片文件（12.1s 秒传命中）→ 触发扫描 5 秒完成 → **STRM 生成**，指向本服务代理地址。产物已清理。
+- **两个真机 bug 已修**（详见 handoff）：① 夸克 `sharepage/detail` 的 stoken 旧代码双重编码，服务端改单 decode 后含 `+/=` 的 stoken 必 400「非法token」，两处改单次编码 + 2 条回归用例；② `_stage_share_to_quark` 把 `list_share_entries` 的 `{"entries": [...]}` dict 当裸 list 迭代 → 分享永远「没有可转存的文件」，**转存整链原本不可用**（单测 fake 返回裸 list 掩盖了契约漂移，已连 fake 一起修）。
 
-## 待办 / 未完成
+## 待办
 
-- 手机实机复核**文件夹监控页手机端排版批**（未提交）：① 两块卡片的新增按钮应跟在标题同一行右侧、状态胶囊独占第二行；② 编辑接收夹 / 监控任务时点输入框，弹窗应停在键盘上方那半屏（标题栏不被顶出屏幕、内容在弹窗内滚动）；③ 点「i」弹出的说明里首段应是一句话用途（页面上不再有卡片简介）。
-- 容器重建后实测**115 写操作「受理 + 回验落地」修复批**（未提交）：① 接收夹里同时来多部影视，点「立即整理并分发」不再出现「移动[...]操作尚未执行完成，请稍后再试!」，也不再出现「文件没搬走却先扫目录」；② 若 115 受理后 30 秒内没回验到落地，条目应留在接收夹并写明「已提交给 115，但等待落地确认超时」，同时目标目录的同步事件由 `needs_reconcile` 兜底补扫；③ 确认已落地的那一批仍然照常生成 STRM（`move_progress` 到 100 → 回验父目录 / 名字通过）。实盘只做过只读探测（列目录、进度查询、`get_info`），写入路径没有被真实重放过。
-- 未做：①（2026-09-18 spec §五 遗留）115 系统目录（我的接收 / 最近接收 / 离线下载 / 礼包文件）当接收夹 / 目标的拦截与提示、整理链路的 source→target 审计记录；②（2026-10-08 新增）订阅的磁力 / 电驴离线入库（`app/services/subscription_task_runner.py:1536`）仍是「受理完就刷监控」——已吃到忙响应退避重试，但没接落地回验，做法见 `docs/superpowers/specs/2026-10-08-115-move-task-acceptance.md` §六。
-- 容器重建后实测**接收夹按网盘隔离的修复批**（未提交）：① 115 与夸克各一个接收夹，点其中一张卡片的「立即整理并分发」，另一张不应进入运行中；② 在某张卡片点「中断」不应打断另一张正在跑的整理；③ 两张卡片的「最近接收 24 小时」「最近整理」互相独立（同名 `/接收` 不再串账）；④ 夸克分享转存进接收夹后大文件夹也能在宽限期内被整理（不再空跑「没有可整理的内容」）；⑤ 禁用其中一个接收夹后，资源导入弹窗提示「已停用，保存后不会自动整理」。
-- 已定口径（2026-10-08）：**通知只保留文件夹监控与订阅两条，接收夹整理不推通知**（成功 / 失败 / 留守都只在监控日志与卡片状态里看），原计划的「Task 7 接收夹通知」取消；手工放进接收夹不自动触发（只能定时 / 手动 / webhook）、不同网盘不并行整理（一把全局锁顺序跑），均维持现状。
-- 容器重建后实测**非 115 接收夹整理分发**（夸克 / 天翼 / 123 / 阿里）：点「立即整理并分发」能识别 → 整理 → 搬进同盘目标（不再报「目标路径操作当前仅支持 115」）；重点复核目标目录**没有**同名文件夹时（整包搬运）与**已有**同名文件夹时（并入）两条分支都走对网盘。
-- 容器重建后复核目录选择弹窗：夸克 / 天翼 / 123 / 阿里接收夹点「选择文件夹」时标题应是「选择 夸克网盘 文件夹」这类（此前写死「选择 115 监控文件夹」）；弹窗里能就地「新建文件夹」，建完自动进入、再点「选择当前目录」保存；非 115 接收夹点「任务名」旁的 i 不再提 webhook 地址。
-- 待用户拍板：编辑已有接收夹时要不要允许**改网盘**（现在下拉不做禁用，只在保存时按「每个网盘只能有一个」拦重复；如果要禁止，就在编辑态把网盘也锁成只读）。
-- 容器重建后复核接收夹弹窗：弹窗里已无「任务类型」下拉——从「新增接收夹」进来是接收夹类型、从「新增任务」进来是目录同步类型、编辑已有任务沿用原类型；新增时网盘列表里已被占用的网盘置灰并提示「已有且只能有一个」、默认落到空闲网盘；非 115 接收夹的 webhook 开关置灰翻不动；新建时状态区只显示「保存任务后…」占位，不出现已有接收夹的最近整理 / 运行状态；「新增接收夹」按钮宽度与「新增任务」一致（内容宽度、右对齐；窄屏起两块列表的新增按钮都跟标题同行贴右，不再单独占一行）。
-- 待用户拍板：接收夹现在**一律不能删除**（服务端 `/monitor/delete` 返回 400「接收夹任务是内置的，不能删除」+ 卡片不给删除按钮）。用户自建的、非 115 的接收夹是否要允许删除，还是继续用「启用本任务」开关代替？
-- 容器重建后实测**接收夹多网盘**：接收夹挂非 115 网盘（如夸克）时只搬运、不刷 STRM；115 上目标未落在任何目录同步任务扫描范围时也不刷；命中范围才刷。
-- 容器重建后实测**接收夹跨盘目标**：接收夹在夸克、目标填 `/115/...` 时保存 / 运行应被明确拦下（提示「必须和接收夹在同一网盘」），不再退化成 `115/...` 这种相对路径去分发。
-- 容器重建后实测**订阅自理整理**：电视剧新集入库后按「入库后整理」原地改名（standard + 中文标题、不建目录）；电影订阅不改名仍只刷 STRM；关掉开关后完全不改；`tmdb_id<=0` 的订阅跳过改名。
-- `scripts/rotate_handoff.py` 有个待定边界：距上次写交接超过 14 天、当天又没追加新条目时运行它，会把 `handoff.md` 的条目**全部**归档（`--min-entries` 只作用于窗口内的条目，兜不住这种情况），结果会话开头的「最近交接」变空；是否改成「窗口外也至少保留 N 条」待确认。
-- 容器重建后在订阅「扫描链接」弹窗一次粘贴多条磁力/电驴链接，复核排队顺序、离线入库与命中挑选链路。
-- 容器重建后用真实 115 订阅复核：`Renegade Immortal – 仙逆 Xian NI – 154.mkv`（破折号）与 `仙逆 154.mp4`（空格）这类「片名 + 分隔符 + 裸数字」文件都能被解析成第 154 集并被选中入库（旧口径下解析为空集、文件被直接跳过）。
-- 容器重建后用真实 115 / 订阅链复核：订阅落进 `仙逆/Season 01` 的新集不再被自动整理搬进 `仙逆 (2023)/`；历史遗留的 `仙逆/仙逆 (2023)/Season 01/…` 是否需要回搬待用户确认。
-- `0.14.2` 发布元数据已就绪（`version.json` / `CHANGELOG.md` / `README.md` / `state.md` 同步）：未提交的 0.14.2 发布批（115 写操作「受理 + 回验落地」+ 文件夹监控页手机端排版 + 0.14.1 广告 STRM 修复）待提交 / 推送 / 打 tag，之后重建容器部署（0.14.0 的接收夹解耦批已在 `35da703` 推送）。
-- 容器重建后用真实接收夹复核：整段名字只有推广话术的假 `.mkv/.mp4` 只被忽略（开启“删除广告文件”时才删除），不再被识别成正片；同口径已扩到 `.mkv.strm` / `.DOC` 与叠后缀（剥后缀 + 去网址后再判残留），且文件夹监控扫描 / 变更同步 / 目录树都不再为这类名字生成 STRM，上一轮已生成的本地 `.mkv.strm` 会被过期清理删掉。
-- 容器重建后手动触发一次接收夹整理，确认同一部影视的多个版本/多个条目合并进同一个媒体文件夹（第二条文件名带 `(2)`），发行组命名的空壳目录被清理。
-- 真实 115 重跑确认 `Curb.Your.Enthusiasm` S09/S10/S11 整季包落季与季包残留（`RARBG.txt`/空 `Subs`）清理。
-- job #145 的 40 条错名字幕是否需要回改，待用户确认。
-- 本地 0.13.0 容器重建与页面复核（按 `AGENTS.md` 的代理配置执行 `docker compose up -d --build`）。
-- 容器重建后实测刮削页「扫描监控」：运行详情只应出现 STRM 生成，不再有自动整理动作（自动整理入口已在本次整段删除，代码层已保证）。
+### A. 需要用户操作
+
+1. **升到 0.15.11 并重启**（含 Seerr 点播补齐与保存目录拆分、0.15.10 的命中后冷却与已完结停查、0.15.9 的补源触发监控、0.15.8 的断点回退；此前不少修复只是 `docker cp` 热更文件，重启后才算正式生效）：`docker compose up -d --build`。**重启后先看设置页**：「后台安全管理」里会出现「电影点播保存目录 / 电视剧点播保存目录」两个输入框，原来的「点播默认保存目录」不再显示但仍作为回退值保留。
+2. **真机看一眼冷却是否生效（0.15.10 新增，只有单测 + 时间线模拟）**：找一个日更 / 周更且绑了 TMDB 的剧集任务，等它命中一集后看两处——① 卡片简介会写「命中后按播出排期冷却」，② 「下次执行」跳到下一集播出前（日更约 20 小时后、周更约 6 天后），且这段时间不再跑；手动点「运行」仍应立刻执行。若「下次执行」还停在 2 小时后，先确认该任务 `tmdb_id > 0`（没有 TMDB 绑定就没有排期，冷却无从推算，这是预期行为）。冷却方式在任务弹窗「自动查询」区块可改成手动小时数或关闭。
+3. **真机联调 Seerr 点播对接（0.15.11 起流程变了，按新教程走）**：`docs/seerr-setup-guide.md` 起 Seerr / Jellyfin 测试容器 → 面板「后台安全管理」生成 API Key、填**两个**保存目录 → Seerr 里加 Radarr / Sonarr 各一条（地址 `host.docker.internal`，Root Folder 选 **`/`**）。预期四步都成立：① 点电影 → 订阅页出现电影任务，落 `<电影目录>/片名 年份/`；② 点剧集 → 每季一条任务，落 `<电视剧目录>/剧名 (年份)/Season NN/`；③ 在 Seerr 里点「重新搜索」→ 面板订阅日志真的多一轮搜索（`POST /command` 已接通）；④ 删除请求 → 对应订阅任务消失，**无关任务不受影响**（回归钉：只按 tmdbId 精确匹配）。Seerr 剧集详情页的「剧集清单」是空的属预期（`GET /episode` 恒空）。
+4. **验证坏断点自愈（0.15.8 新增）**：现网那条报「续传起始偏移未按分段边界对齐（3828076306）」的补源任务，重建镜像后直接点「重试」——预期只补最后约 2.9MB、算完哈希后上传成功，不再需要「删除记录」。日志里应有 `cross-cloud resume offset 3828076306 not segment-aligned, rewinding to 3825205248`。
+5. **跑完一次完整补源**（现在只差最后一段）：把取消的 3 条任务（`id=12/13/14`）点「重试」——前两条已有断点会续传，不必重下 214MB 以上的部分；预期看到落到 `115连载中/光阴之外 (2025)/Season 01` 并各出一个文件、夸克 `/云下载/跨盘中转/光阴之外` 三个中转副本被自动删。**0.15.9 起还应看到（补源触发监控，本次新修）**：订阅日志出现「跨盘补源已触发监控精准刷新」，「文件夹监控」页面对应任务自动跑一轮，「本地文件」页签里出现改名后的 `片名 (年份) - S01E42.strm`；若那里还是分享原名 `S01E42.strm`，说明改名没生效（查「入库后整理」开关与 TMDB 绑定）。**不打算重试的话要清中转目录**，那 3 个文件约 10.3GB 占着夸克配额。
+6. 测试产物清理（都在各盘「跨盘复制测试」文件夹，确认不要就整目录删）：115 侧 `xcopy-a/b/c-aliyun/pan115`、`秒传验证`、`文件夹用例`、`xcopy-d-quark-src-3m.bin`、`监控联动`（已空）；阿里侧 `xcopy-a/b/c`、`文件夹用例`；夸克侧 `xcopy-d-quark-src-3m.bin`（原片）+ 空的「跨盘复制自测」。任务记录 14 条界面点「清空复制」即可。
+7. **陈旧临时文件**（与本次补源无关，历史测试残留，容器内可直删）：`/app/config/cross_copy_tmp` 3 个 `.part` 共 5.7GB、`/app/storage/cross_copy_tmp` 2 个 `.part` 共 214MB（后者是本次取消任务留下的，重试会复用、成功后自动删）。
+8. 接收夹 / 文件夹监控老待办（10-07~10-08 遗留）：要么集中复核，要么按「线上没报错即可用」关掉，等用户定。
+9. **验证补源进度回写 + 通知合并**（2026-10-23 新增，仅单测 + 容器全量）：下一次实际补源落地后，① 群里只该收到 **1 条**「订阅更新成功」（带「来源：跨盘补源（夸克网盘 → 115网盘）」与新增集数）；② 订阅界面「最近命中 · N天前 · 已到 EXX」、追更进度前进到补进来的最高集、detail 出现「跨盘补源完成：从夸克补入 N 个文件（E42~E44）」。若补源任务已完成但界面没变，先查 `cross_copy_jobs.progress_state`（`pending` = 等定时器、`done` = 已写回）；若还是逐条「跨盘复制完成」，去设置页确认「订阅更新成功推送」是否打开（关着会走兜底老路径）。
+10. **验证订阅磁力离线兜底（2026-11-02 新增，仅单测）**：设置页「PanSou 盘搜」打开「订阅任务磁力离线兜底」（默认关），挑一个 115 剧集任务、故意让它缺集（把 `last_episode` 改小或等新集）。预期：① 补源能拿到时不出现磁力日志；② 补源也拿不到时日志出现「磁力离线兜底：本盘与跨盘补源都未拿到缺失集」，随后 115 离线任务入库、文件落到 `Season NN`；③ 任务状态变「已完成」且群里有 1 条成功通知。死种应被 `subscription_invalid_link_cache` 挡住、下一轮不再重试。④ 额外验一条容易翻车的：盘搜无候选但本盘已有前几集（例如临时改坏关键词），磁力整包下完应该只入库缺的集，不能把整季重复搬进 Season。
+
+### B. 已真机验证通过（勿重复）
+
+- 阿里 ↔ 115 双向、秒传、文件夹复制、多分片+分片重试、双任务并行。
+- **订阅补源触发 + 转存 + 注册 + 落点（2026-10-22 真机）**：115 任务自动判定缺集 → 夸克搜到候选 → 只转存缺的 3 集 → 注册 3 条 `origin=subscription` 任务 → 落 `Season 01`，全部成立。
+- 订阅补源**下游链路**（注册→复制→删源→原片安全）、监控目录联动（复制落监控目录→扫描→STRM）。
+- **补源入库后原地改名 / 夸克中转残留自动清理 / 手动转存等落地再判完成**（2026-10-22，容器全量 + 单测，**未真机**——用户本机走移动网络，明确说不验证）：三件都是「代码走通、测试钉住」，真机效果等下一次实际补源时看。
+- 并行下载 / 断点续传：**仅容器全量 + 单测验证，未真机**（重建镜像后按 A-1 复核；A-2 的续传重试可顺带验证）。
+
+### C. 已确认要做，排在后面
+
+- 123 网盘 / 天翼：接上传与取链（现在只能浏览）。用户 2026-10-20：这两个盘现在不用，先放着。
+- STRM 支持非 115（决定「复制到夸克能不能直接进媒体库播放」）。
+- 夸克 / 阿里作目标时的上传会话续传（本期只做下载侧；预签名 / pre 会话跨进程复用需真机验证后再动）。
+- **阿里作补源源**（等用户指令）：需要放开 PanSou 白名单里的阿里链接 + 接 `cross_copy_sources`。阿里源带 `content_hash`，115 可秒传、免下载，是收益最大的一条（夸克必须下载一遍算哈希）。
+- **补源 multi_season 落点季号（已知边界，未修）**：本轮把「内嵌 `Season 2/` 子目录」的单季任务季号错位修了（用 `rel_path` 的父目录参与季号识别，季号不符丢弃）；但多季合一模式（`multi_season_mode`）下，`_cross_copy_target_savepath` 仍按 `candidate.season` 定落点、不按每个文件的季分目录——同一候选里不同季的文件会落到同一个 `Season` 目录。多季合一场景少，留待后续。
+
+### 已定不做（不要再提案）
+
+- 跨网盘移动（只复制）；非 115 目标自动刮削；纯流式边下边传。
 
 ## 当前需要知道的上下文
 
-- 接收夹（inbox）是**可选中转入口**，不是强制流程；旧的“直接推送到电影/电视剧监控目录”用法继续有效，两种并存。详细口径见 `conventions.md`。
-- 接收夹**与网盘无关**：任务上的 `provider` 决定它挂在哪块盘（默认 115），**每个网盘一个**——内置的「接收」保留为 115 那份，其他网盘在「文件夹监控」页点「新增接收夹」各加一个；同一个网盘重复添加会被拦下，配置归一化也按 provider 去重、只保留第一个。分发目标必须**同盘**（`distribute_targets` 存远程路径，含挂载前缀）；只有 115 且目标命中某个目录同步任务扫描范围才刷 STRM，其他网盘只搬运（v1 不做跨盘分发 / 跨盘 STRM）。
-- **自动整理只有两个入口**：接收夹负责“分类归档”（重命名后搬进同盘分类目录）、订阅负责“自理”（电视剧新集入库后原地改名）。文件夹监控是**纯扫描**——含「扫描监控」按钮、变更同步、Webhook、定时、卡片「运行」，都只生成 / 同步 STRM，不整理。
-- “文件夹监控”与“接收夹”是两套触发方式，共用同一个全局 `webhook_secret`，但接收后的处理链路不同。
-- 当前设计文档入口：`docs/superpowers/specs/2026-09-23-folder-monitor-workflow-design.md`（文件夹监控与接收夹）、`docs/superpowers/specs/2026-09-26-folder-receive-monitor-runtime-design.md`（运行时）。
-- **功能模块索引**：`docs/superpowers/modules.md` 记录每个模块的用途 / 入口 / 会做 / 不会做；新增或改名路由、服务、provider、页面模板必须登记，`tests/test_modules_doc.py` 会校验覆盖率。
-- **接收夹同一部影视合并**：同一 TMDB 条目的多个条目（电影多版本、同剧多季包）整理时会落进同一个媒体文件夹——文件夹撞名只保留一次改名、文件同名给后面的加 `(2)`；某个条目自己的冲突只留它自己，不连累同批其他条目。口径见 `conventions.md`。
+- **Seerr 点播兼容层（0.15.11，社区 PR #17 修好后合入）**：`app/routes/servarr.py` 现在 18 个端点，鉴权认 `X-Api-Key` / `Bearer` / `?apikey=`。**落点由面板决定，不读 Seerr 传的 rootFolderPath**——`/rootfolder` 固定回 `/`，电影用 `servarr_movie_savepath`、剧集用 `servarr_tv_savepath` 再拼「剧名 (年份)」（必须过 `sanitize_115_folder_name`，别在路由里手拼字符串）。两处硬边界：① TMDB 取详情失败就回 502、**不许静默建任务**（会造出永远搜不到的任务，PR 原文这么干过）；② 删除只按 tmdbId 精确匹配，**不许用名字子串兜底**（删 id=2 会误删名字带 2 的电影）。`POST /command` 会真的排一次搜索；`GET /episode` 恒返回空（按季管订阅，不维护逐集清单）。点播任务默认 `cross_copy_mode=fallback`，源取 `core.SUBSCRIPTION_CROSS_COPY_SOURCE_PROVIDERS`。
+
+- **订阅命中后冷却（2026-10-26，0.15.10）**：命中新集后暂停自动查询到下一集播出前；未命中频率完全不变（用户明确不做未命中退避，及时发现新集优先）。冷却锚点复用 `last_success_at`（每次命中刷新 → 分批上传顺延），终点 = min(下一集播出日当天+上次命中时分−60 分钟, 相邻两集播出日差×0.85)，封顶 7 天；任务级 `hit_cooldown_mode`（auto/manual/off）+ `hit_cooldown_hours`（1~336）。已完结只认 TMDB `status ∈ {Ended, Canceled}` 后停止自动调度、列表标「已完结」，手动跑一次变回 Returning 会自动恢复。**TMDB 的 `next_episode_to_air` 在命中那轮指的是刚入库那集，不能直接当终点**（方案审查抓到的失效点，有回归钉）。细节见 `modules.md` 订阅模块与 `conventions.md`「命中后冷却」三条红线。
+
+- **订阅跨盘补源已在主链路接通（2026-10-22，仅夸克作源）**：统一入口是 `_subscription_cross_copy_dispatch`，主链路调两次——无候选时在「等待资源」早退前，有候选时在**目标目录扫描校准 `last_episode` 之后**（首轮真机踩到：判定放在校准前，用的是进度旧值 0，候选最高 E40 > 0 就判「本盘不缺」，整条链路一次都没触发）。夸克候选走 `subscription.find_subscription_cross_copy_candidates`（浅拷贝 task、provider 换 quark 复用同一套搜索评分），**新函数靠顶部 `globals().update` 注入，不要在 `subscription_task_runner.py` 里加 import（会循环）**；本盘缺才补（电视剧候选集数取 `episode`/`range_end` 较大值比 `last_episode`）。**2026-10-23 起模式只剩 off / fallback 两态**（订阅弹窗是单开关，文案重写为「本盘没有新资源时才跨盘复制」）：`prefer`（命中也复制）已删——同盘有资源时转存是服务端秒传，跨盘要下载再上传，命中也复制纯属浪费，且注册判缺用导入前状态、会与同盘导入重复下载同一批集并撞命名；历史 `prefer` 配置按 fallback 接管（`normalize_subscription_cross_copy_mode`），存量任务不静默失效。**落点与订阅导入一致**（`_cross_copy_target_savepath`：电影 `<savepath>/片名 年份`、剧集 `<savepath>/Season NN`，目标目录由 `ensure_folder_id_by_path` 自动建）。
+- **补源候选不能沿用主链路的排序**（2026-10-22 真机发现）：`find_subscription_cross_copy_candidates` 过滤掉 `score < min_score` 与 `low_score_fallback`，再按「标题命中任务名优先 → 分数降序」重排；注册侧 `_pick_share_candidates` 跳过被长文本污染成 `...xxxhttps` 的链接。主链路按集数排序时，TG 日报贴的假集数（实测 1170）会把 score 44 的日报贴顶到榜首，而《凡人修仙传》这类别的剧也能挤进《光阴之外》的 top 3——补源注册不做逐文件内容校验，挑错就是把别人的剧复制进本剧目录。
+- **夸克转存是异步任务，不能转完立刻列目录**（2026-10-22 真机：两条候选全部报「转存后没在中转目录找到新条目」）。`/share/sharepage/save` 只返回 `task_id`，实测小文件夹约 2 秒后条目才进目录。现在 `submit_share_receive` 之后调 `provider.wait_share_save` 轮询 `/1/clouddrive/task`（status=2 完成，默认最多 120 秒，`CROSS_COPY_STAGE_TASK_TIMEOUT` 可调），任务状态没确认也不直接判失败，再给 20 秒「列目录重试」可见窗口（`CROSS_COPY_STAGE_VISIBLE_TIMEOUT`）。**另一个后果**：上一轮其实已转存成功、只是列目录太早，文件留在中转目录里；所以 `already_staged` 分支现在会把目录里对应条目返回，交给注册侧查重后**补注册**（`find_processed_cross_copy_job` 挡住已成功/已取消的，failed 允许重试），否则永远补不上。
+- **补源选集：在「转存」这一步就只转缺的集，不是整包转存后再筛**（2026-10-22）。剧集任务有本盘进度时，`_stage_share_to_quark` 先 `_scan_share_media_files` 只读递归扫分享（≤3 层、≤40 目录），`_select_missing_episode_files` 挑缺集、`_dedupe_episode_files` 同集留体积最大，只把这几集的 `fid` 提交转存——**分享里没有缺集时一次转存都不发、连中转目录都不建**。判缺口径是「目标目录实际已落盘的集集合」（`existing_episodes`，中间缺集也能补），拿不到集合才退回比 `last_episode`。散文件与整季文件夹**两条路都过这层筛**（以前只有文件夹筛，散文件无脑全注册）；`_expand_staged_folder_media_files` 展开文件夹后逐文件注册（`source_is_dir=False`）从而拍平，同一轮按集去重（先到先得），**认不出集数的文件一律不复制**（`4！2.mp4` 这类全角脏名解析不出来，宁可少补也不污染季目录）。扫不动（403 / 超层级）才退回整包并在 skipped 写明。
+- **补源中转清理分两层**：① 源文件中转副本由 `cross_copy_jobs` 在单文件任务成功后自动删（条件 `origin=subscription` + 非文件夹 + 成功 + `cross_copy_delete_source_after`，默认开；**手动复制的源永不删**）；② 分享带进来的文件夹空壳由 `cleanup_staging_empty_folders()` 在每轮补源注册后按 DFS 倒序清，**只删确实为空的**，中转任务根目录永不删、`cid=="0"` 直接返回防御。**任务取消/失败后中转副本按设计保留**（要续传），用户不重试就一直占夸克配额。
+- **补源「入库后整理」= 复制收口只打标记 + 定时器改名**（2026-10-22）：补进来的集是分享原名（`S01E42.mp4`），订阅导入的是 `光阴之外 (2025) - S01E42.mp4`，同一部剧两种命名。`cross_copy_jobs` 成功收口在**同一条 UPDATE** 里把 `organize_state` 标 `pending`（仅 `origin=subscription` + 非文件夹 + 成功；重试清空），`subscription_cross_copy_organize` 定时器（120 秒一轮）捞 90 秒防抖窗口外的、按（目标网盘 + 目标目录 + 订阅任务名）成组、CAS 抢占后调刮削命名计划**原地改名**（只改文件名、不移动、不建目录），开关沿用该订阅任务的「入库后整理（电视剧）」，关掉或 `tmdb_id<=0` 标 `skipped`。**别把改名塞回复制收口**：刮削任务阻塞最长几分钟，会占死并发名额。
+- **夸克中转残留自动清理**（2026-10-22）：`cross_copy_staging_cleanup` 定时器（默认 1800 秒）扫中转根下每个任务目录，删掉超过 `cross_copy_staging_retention_days`（**0 = 关，默认 7 天**）没修改的条目与空目录；**活跃任务的条目受保护**（先查 `cross_copy_jobs` 活跃集，查不到就整轮跳过）；删除是进夸克回收站、**配额不会立即释放**。清掉之后旧任务「重试可续传」不成立，调小之前要知道这个代价。
+- **源网盘界面只列夸克（2026-10-22）**：跨盘复制引擎支持 115/夸克/阿里互传，但补源只把「夸克 → 目标盘」接进了主链路。此前订阅弹窗按「能当源」的能力表列出阿里/115，勾了却不执行、日志一个字不写；现在前端收窄成只列已接通的源（`ui.js` 的 `SUBSCRIPTION_CROSS_COPY_SUPPORTED_SOURCES`，须与 `core.SUBSCRIPTION_CROSS_COPY_SOURCE_PROVIDERS` 一致），后端 `split_cross_copy_sources` 把历史配置/手工写入的未接通源识别出来写 warn（「暂未接通补源，本次已跳过」），无可用源时同样写 warn，不再静默。
+- **跨盘复制三段式**：取链 → 分段下载（16MB 一段、**同任务内默认 3 路并发**，`CROSS_COPY_DOWNLOAD_PARALLEL` 1~8；落盘后按顺序整文件算哈希）→ 秒传探测 / 分片上传。任务全局并发默认 2（`CROSS_COPY_MAX_CONCURRENT`，硬上限 8），文件夹任务内部逐文件串行。
+- **断点续传两层**（2026-10-21 起）：下载侧（连续前缀续下 / 哈希已有则整段跳过）+ 115 上传会话侧（`upload_id` + parts 对账，只补缺片）。状态挂 `cross_copy_jobs.resume_json`，失败/取消保留、成功清除、孤儿与删记录联动作废；续传前复探源哈希防旧内容上传。**落库必须过 `resume_state_for_db`**——`resume["upload"]["on_part_done"]` 是闭包，直接 `json.dumps` 会抛异常被吞掉，断点静默不落库。
+- **暂存目录是单目录模型**（2026-10-21 起，原「位置列表」已下线）：配置只有 `cross_copy_temp_dir`（容器内绝对路径，空 = 默认 `/app/config/cross_copy_tmp`）；设置项 2b 只做「看当前目录状态 + 填容器内路径更换 + 恢复默认」；旧三字段（`local_storages`/`cross_copy_temp_storage`/`cross_copy_temp_subdir`）读取时自动迁移、保存新值后清除；接口是 `GET/POST /storage/temp-dir`。
+- **跨盘复制通知按任务来源分两个开关**（2026-10-21 起，替代原单字段 `cross_copy_notify`）：`cross_copy_notify_subscription`（订阅补源，origin=subscription）与 `cross_copy_notify_manual`（手动复制），都在设置页「通知推送」分区，默认开；渠道就绪检查（`notify_channel_ready`，只看 webhook/应用凭证）与场景开关解耦——历史 bug 是跨盘通知曾绑在 `notify_push_enabled` 上，订阅开关关着就静默不推。
+- **补源成功算订阅成功**（2026-10-23）：补源是订阅的另一种资源来源，不该只看到「跨盘复制完成」。两个开关（`notify_push_enabled` + `cross_copy_notify_subscription`）都开时，逐文件的搬运通知**不再发**，由 `subscription_cross_copy_progress` 成组发一条「订阅更新成功」（带新增集数/进度/`来源：跨盘补源（夸克 → 115）`）；只开补源开关时退回逐条发（消息不丢）；补源**失败始终单独提醒**。手动复制与 `notify_push_enabled` 无关，保持原样。
+- **秒传的前提是目标端的哈希体系**：115 用 SHA1（大写）、夸克要 md5+sha1（**都小写**）、阿里要 `content_hash`。115 只给 SHA1，所以 **115 → 夸克/阿里 一定会下载一遍**，命中只是省掉上传。
+- **签名类教训（4 个真机 bug 的共性）**：直链/签名 URL 取到什么样就请求什么样，绝不二次加工——`normalize_http_url` 不碰已有转义；夸克 `update/hash` 小写；115 直链 UA 绑定取链与下载共用同一套头；夸克 sharepage stoken 单次编码。mock 测不出这类问题，只有真机 + 特定条件才炸。
+- **任务记录可以清**：批量（已完成 / 失败 / 已结束）+ 单条删除，只删记录、不删网盘文件；另有按条数保留的自动裁剪兜底。
+- **监控扫描不自动周期跑**：所有监控任务 `cron_minutes=0`，靠事件（离线导入完成 / 接收夹分发 / 订阅导入 / **跨盘补源落地**，2026-10-25 补接）或手动「立即扫描」触发。跨盘补源落进 115 监控目录后会按落点匹配监控任务并入队扫描（单文件先改名再扫，见 modules.md 订阅模块）；落点没纳入监控时订阅日志写明「不会自动生成 STRM」。
+- 接收夹是**可选中转入口**，与网盘无关（每个网盘一个），分发目标必须同盘；自动整理只有「接收夹」和「订阅」两个入口，文件夹监控是纯扫描。

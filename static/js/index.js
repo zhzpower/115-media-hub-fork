@@ -285,7 +285,7 @@
             resource: { title: '资源中心' },
             recommendation: { title: '资源推荐' },
             subscription: { title: '影视订阅' },
-            scraper: { title: '刮削管理' },
+            scraper: { title: '文件管理' },
             monitor: { title: '文件夹监控' },
             task: { title: '目录树同步' },
             settings: { title: '参数配置' },
@@ -318,6 +318,7 @@
                 'ai_match_api_key',
                 'pansou_password',
                 'webhook_secret',
+                'servarr_api_key',
             ];
             const meta = window.providerMeta || [];
             meta.forEach(p => {
@@ -843,6 +844,17 @@
             }
             void loadSettingsTabModule().then((mod) => {
                 mod?.generateWebhookSecret?.({ showToast });
+            });
+        }
+
+        function generateServarrApiKey() {
+            const settingsModule = tabRuntimeState.tabModuleCache.settings;
+            if (settingsModule?.generateServarrApiKey) {
+                settingsModule.generateServarrApiKey({ showToast });
+                return;
+            }
+            void loadSettingsTabModule().then((mod) => {
+                mod?.generateServarrApiKey?.({ showToast });
             });
         }
 
@@ -3378,6 +3390,8 @@
             return {
                 notify_push_enabled: document.getElementById('notify_push_enabled').checked,
                 notify_monitor_enabled: document.getElementById('notify_monitor_enabled').checked,
+                cross_copy_notify_subscription: document.getElementById('cross_copy_notify_subscription').checked,
+                cross_copy_notify_manual: document.getElementById('cross_copy_notify_manual').checked,
                 notify_channel: document.getElementById('notify_channel').value.trim(),
                 notify_wecom_webhook: document.getElementById('notify_wecom_webhook').value.trim(),
                 notify_wecom_app_corp_id: document.getElementById('notify_wecom_app_corp_id').value.trim(),
