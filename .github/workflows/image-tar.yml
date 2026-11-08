@@ -1,0 +1,95 @@
+# 不依赖任何镜像仓库：把构建好的镜像导出为 tar，挂到 Release 附件和 workflow artifact。
+# NAS 上下载 tar 后 `docker load -i ...` 即可得到镜像 115-media-hub-fork:local。
+# 独立文件，避免与上游 ci.yml 在同步时产生冲突。
+name: Build image tarballs (no registry)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "目标架构（both 会用 QEMU 模拟 arm64，构建较慢）"
+        required: true
+        default: "amd64"
+        type: choice
+        options:
+          - amd64
+          - arm64
+          - both
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: meta
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("version.json"))["version"])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU (arm64 emulation)
+        if: github.event.inputs.platforms != 'amd64'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build tarballs
+        run: |
+          set -euo pipefail
+          version="${{ steps.meta.outputs.version }}"
+          mkdir -p dist
+          case "${{ github.event.inputs.platforms }}" in
+            amd64) targets="linux/amd64" ;;
+            arm64) targets="linux/arm64" ;;
+            both)  targets="linux/amd64 linux/arm64" ;;
+            *) echo "unsupported platforms" >&2; exit 1 ;;
+          esac
+          for platform in $targets; do
+            arch="${platform#linux/}"
+            echo "::group::build $platform"
+            # 固定 tag，NAS 上的 compose.yml 不用跟着版本变。
+            # docker exporter 只支持单平台，所以每种架构单独导出。
+            docker buildx build \
+              --platform "$platform" \
+              --build-arg "APP_VERSION=$version" \
+              --tag 115-media-hub-fork:local \
+              --output "type=docker,dest=dist/115-media-hub-${version}-${arch}.tar" \
+              .
+            echo "::endgroup::"
+          done
+          ls -lh dist/
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: 115-media-hub-images-${{ steps.meta.outputs.version }}
+          path: dist/*.tar
+          retention-days: 90
+
+      - name: Publish tarballs to a fixed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SHORT_SHA: ${{ steps.meta.outputs.short }}
+        run: |
+          set -euo pipefail
+          tag=image-tarballs
+          notes="由 Build image tarballs workflow 自动生成。版本 ${VERSION}，源码 ${SHORT_SHA}。
+          在 NAS 上执行：docker load -i 115-media-hub-${VERSION}-<arch>.tar
+          镜像名为 115-media-hub-fork:local，compose.yml 无需改动。"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.tar --clobber
+          else
+            gh release create "$tag" \
+              --title "Docker 镜像 tar（免镜像仓库）" \
+              --notes "$notes" \
+              dist/*.tar
+          fi
