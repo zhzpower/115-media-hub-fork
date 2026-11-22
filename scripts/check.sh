@@ -84,14 +84,11 @@ if [ "${#js_targets[@]}" -eq 0 ]; then
 fi
 
 if [ "${#js_targets[@]}" -gt 0 ]; then
-  step "node --check（${#js_targets[@]} 个 JS）"
-  if command -v node >/dev/null 2>&1; then
-    for path in "${js_targets[@]}"; do
-      node --check "$path" || failed=1
-    done
-  else
-    echo "跳过：未找到 node"
-  fi
+  step "JS 语法（${#js_targets[@]} 个文件，按 ES Module 校验）"
+  # 不要直接 node --check：对含 export 的 .js 会静默放过语法错误；
+  # 也不要用 --experimental-default-type=module：Node 23+ 已移除（CI 因此挂过）。
+  # 脚本内部复制成 .mjs 再 check，Node 10~24 行为一致。
+  "$PYTHON" scripts/check_js_syntax.py "${js_targets[@]}" || failed=1
 fi
 
 if [ -n "$run_changed" ]; then

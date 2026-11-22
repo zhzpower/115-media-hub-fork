@@ -82,7 +82,10 @@
         let resourceTargetPreviewError = '';
         let monitorFolderTrail = [{ id: '0', name: '根目录' }];
         // 文件夹选择弹窗当前要写回哪个输入框（监控扫描路径 / 快捷导入接收夹）。
+        // 传空字符串表示「不写输入框，改走 monitorFolderPickerCallback」（设置页的路径选择器）。
         let monitorFolderPickerTargetId = 'monitor_scan_path';
+        // 设置页等外部调用方传入的回调：({ provider, path, relative_path, trail }) => void
+        let monitorFolderPickerCallback = null;
         // 文件夹选择弹窗当前浏览的网盘（扫描任务固定 115，接收夹跟随所选 provider）。
         let monitorFolderProvider = '115';
         let monitorFolderEntries = [];
@@ -319,6 +322,7 @@
                 'pansou_password',
                 'webhook_secret',
                 'servarr_api_key',
+                'emby_bridge_password',
             ];
             const meta = window.providerMeta || [];
             meta.forEach(p => {
@@ -2388,7 +2392,7 @@
             </div>
             <div class="help-rich-section">
                 <div class="help-rich-title">什么时候不会生成</div>
-                <div class="help-rich-text">后缀名不在「参数配置 → 115 STRM 播放基础配置」的「扫描后缀名」列表内，或文件小于任务里的「文件大小过滤 (MB)」，会被跳过并计入运行记录的跳过数。</div>
+                <div class="help-rich-text">后缀名不在「参数配置 → 播放与点播 → 播放地址与扫描参数」的「扫描后缀名」列表内，或文件小于任务里的「文件大小过滤 (MB)」，会被跳过并计入运行记录的跳过数。</div>
                 <div class="help-rich-text">没有纳入任何监控任务、任务被停用、网盘目录读取失败时也不会生成；跳过与失败原因都会写进运行记录和 Web 日志。</div>
             </div>
         `;
@@ -3562,6 +3566,51 @@
             showToast('PanSou 测试模块加载失败，请刷新页面后重试', { tone: 'error', duration: 3200, placement: 'top-center' });
         }
 
+        // Emby 兼容桥：用表单里的地址 + 媒体库账号密码登录一次极影视，读一次库列表。
+        // 不读已保存配置里的旧值（密码除外，留空时后端沿用），便于「改完先测再保存」。
+        async function testEmbyBridgeConnection() {
+            const btn = document.getElementById('emby-bridge-test-btn');
+            const statusEl = document.getElementById('emby-bridge-test-status');
+            if (!statusEl) return;
+            if (btn && btn.disabled) return;
+            const upstream = document.getElementById('emby_bridge_upstream')?.value?.trim() || '';
+            const username = document.getElementById('emby_bridge_username')?.value?.trim() || '';
+            const password = document.getElementById('emby_bridge_password')?.value || '';
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '测试中…';
+            }
+            statusEl.classList.remove('hidden');
+            statusEl.className = 'mt-2 tg-proxy-status';
+            statusEl.innerHTML = '<div class="tg-proxy-status-title">正在连接极影视…</div>';
+            try {
+                const data = await window.MediaHubApi.postJson('/settings/emby_bridge/test', {
+                    emby_bridge_upstream: upstream,
+                    emby_bridge_username: username,
+                    emby_bridge_password: password,
+                });
+                const libraries = Array.isArray(data.libraries) ? data.libraries : [];
+                const latency = formatDurationText(Number(data.latency_ms || 0));
+                statusEl.className = 'mt-2 tg-proxy-status tg-proxy-status--success';
+                statusEl.innerHTML = `
+                    <div class="tg-proxy-status-title">${escapeHtml(String(data.msg || '连接成功'))}${latency ? ` · ${escapeHtml(latency)}` : ''}</div>
+                    <div class="tg-proxy-status-meta">${libraries.length ? `媒体库：${escapeHtml(libraries.join(' / '))}` : '未返回媒体库列表'}</div>
+                `;
+                showToast('极影视连接正常', { tone: 'success', duration: 2200, placement: 'top-center' });
+            } catch (e) {
+                statusEl.className = 'mt-2 tg-proxy-status tg-proxy-status--error';
+                statusEl.innerHTML = `
+                    <div class="tg-proxy-status-title">连接失败</div>
+                    <div class="tg-proxy-status-meta">${escapeHtml(e instanceof Error ? e.message : String(e || '未知错误'))}</div>
+                `;
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = '测试连通性';
+                }
+            }
+        }
+
         function renderNotifyTestStatus() {
             const settingsModule = tabRuntimeState.tabModuleCache.settings;
             if (settingsModule?.renderNotifyTestStatus) {
@@ -4406,6 +4455,16 @@
             return normalizeRemotePathInput(joinRelativePathInput(getMonitorMountPrefix(monitorFolderProvider), relativePath));
         }
 
+        // 设置页传进来的是相对路径（例如「媒体库/网盘电影」），回溯目录时需要先补上挂载前缀。
+        // 已经是绝对路径（/115/xxx）的原样返回，两种写法都能用。
+        function buildMonitorAbsolutePath(path = '', provider = '115') {
+            const normalized = normalizeRemotePathInput(path || '');
+            if (!normalized || normalized === '/') return '';
+            const mountPrefix = getMonitorMountPrefix(provider);
+            if (normalized === mountPrefix || normalized.startsWith(`${mountPrefix}/`)) return normalized;
+            return normalizeRemotePathInput(joinRelativePathInput(mountPrefix, normalized));
+        }
+
         function renderMonitorFolderBreadcrumbs() {
             const container = document.getElementById('monitor-folder-breadcrumbs');
             if (!container) return;
@@ -4630,12 +4689,19 @@
             return '115';
         }
 
-        async function openMonitorFolderModal(targetInputId = 'monitor_scan_path', provider = '') {
-            monitorFolderPickerTargetId = String(targetInputId || 'monitor_scan_path');
-            const providerKey = normalizeMountProviderInput(provider) || resolveMonitorFolderProvider(monitorFolderPickerTargetId);
+        async function openMonitorFolderModal(targetInputId = 'monitor_scan_path', provider = '', options = {}) {
+            // targetInputId 传空串 = 纯回调模式（设置页复用同一个选择器，不往任何输入框里写值）
+            const pickerOptions = options && typeof options === 'object' ? options : {};
+            monitorFolderPickerTargetId = String(targetInputId || '').trim();
+            monitorFolderPickerCallback = typeof pickerOptions.onPick === 'function' ? pickerOptions.onPick : null;
+            const callbackMode = !monitorFolderPickerTargetId && !!monitorFolderPickerCallback;
+            const providerKey = callbackMode
+                ? (normalizeMountProviderInput(pickerOptions.provider || provider) || '115')
+                : (normalizeMountProviderInput(provider) || resolveMonitorFolderProvider(monitorFolderPickerTargetId));
             monitorFolderProvider = providerKey || '115';
             const providerLabel = getProviderLabel(monitorFolderProvider);
             if (!isProviderAuthConfigured(monitorFolderProvider)) {
+                monitorFolderPickerCallback = null;
                 showToast(`请先在参数配置中填写 ${providerLabel} 认证信息`, {
                     tone: 'warn',
                     duration: 2800,
@@ -4644,16 +4710,23 @@
                 return;
             }
             const titleEl = document.getElementById('monitor-folder-modal-title');
-            if (titleEl) titleEl.textContent = `选择 ${providerLabel} 文件夹`;
+            if (titleEl) {
+                titleEl.textContent = String(pickerOptions.title || '').trim() || `选择 ${providerLabel} 文件夹`;
+            }
             const pathLabelEl = document.getElementById('monitor-folder-path-label');
             if (pathLabelEl) {
-                pathLabelEl.textContent = String(monitorFolderPickerTargetId).startsWith('monitor_inbox_target')
-                    ? '当前分发目标'
-                    : (monitorFormTaskType() === 'inbox' ? '当前接收夹路径' : '当前监控路径');
+                if (callbackMode) {
+                    pathLabelEl.textContent = String(pickerOptions.pathLabel || '').trim() || '当前目录';
+                } else {
+                    pathLabelEl.textContent = String(monitorFolderPickerTargetId).startsWith('monitor_inbox_target')
+                        ? '当前分发目标'
+                        : (monitorFormTaskType() === 'inbox' ? '当前接收夹路径' : '当前监控路径');
+                }
             }
             const summaryEl = document.getElementById('monitor-folder-summary');
             if (summaryEl) {
-                summaryEl.textContent = `这里只展示 ${providerLabel} 当前目录下的子文件夹，选择后会直接保存成完整路径。`;
+                summaryEl.textContent = String(pickerOptions.summary || '').trim()
+                    || `这里只展示 ${providerLabel} 当前目录下的子文件夹，选择后会直接保存成完整路径。`;
             }
             const createInput = document.getElementById('monitor-folder-create-name');
             if (createInput) createInput.value = '';
@@ -4661,10 +4734,11 @@
             showLockedModal('monitor-folder-modal');
             renderMonitorFolderBreadcrumbs();
             renderMonitorFolderList();
+            const seedPath = callbackMode
+                ? buildMonitorAbsolutePath(pickerOptions.initialPath || '', monitorFolderProvider)
+                : (document.getElementById(monitorFolderPickerTargetId)?.value || '');
             try {
-                monitorFolderTrail = await resolveMonitorFolderTrailByPath(
-                    document.getElementById(monitorFolderPickerTargetId)?.value || ''
-                );
+                monitorFolderTrail = await resolveMonitorFolderTrailByPath(seedPath);
             } catch (e) {
                 monitorFolderTrail = [{ id: '0', name: '根目录' }];
             }
@@ -4672,6 +4746,8 @@
         }
 
         function closeMonitorFolderModal() {
+            monitorFolderPickerCallback = null;
+            monitorFolderPickerTargetId = 'monitor_scan_path';
             hideLockedModal('monitor-folder-modal');
         }
 
@@ -4754,6 +4830,17 @@
 
         function selectCurrentMonitorFolder() {
             const scanPath = buildMonitorScanPathFromTrail(monitorFolderTrail);
+            const relativePath = buildResourceFolderDisplayPathFromTrail(monitorFolderTrail);
+            if (monitorFolderPickerCallback) {
+                const callback = monitorFolderPickerCallback;
+                const provider = monitorFolderProvider;
+                const trail = monitorFolderTrail.slice();
+                closeMonitorFolderModal();
+                try {
+                    callback({ provider, path: scanPath, relative_path: relativePath, trail });
+                } catch (e) {}
+                return;
+            }
             const targetInputId = monitorFolderPickerTargetId || 'monitor_scan_path';
             const inputEl = document.getElementById(targetInputId);
             if (inputEl) inputEl.value = scanPath;

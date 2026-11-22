@@ -4,8 +4,9 @@
 电影点播 → 一个电影订阅任务；剧集点播 → 按季拆成多个剧集订阅任务。
 鉴权用设置页生成的 API Key（X-Api-Key 请求头），不走面板登录会话。
 
-只做「伪装成 Radarr/Sonarr」必需的最小端点集（与 MoviePilot 同名适配层对齐），
-不实现 queue / command / health 等端点。端点契约见 docs/superpowers/plans/2026-10-24-servarr-seerr-api.md。
+只做「伪装成 Radarr/Sonarr」必需的最小端点集（与 MoviePilot 同名适配层对齐）；
+`/queue` 只回空队列（本项目不做下载器进度，Seerr 的 Download Sync 会每分钟拉），
+不实现 health / download 等端点。端点契约见 docs/superpowers/plans/2026-10-24-servarr-seerr-api.md。
 """
 
 import hmac
@@ -164,6 +165,9 @@ class RadarrMovie(BaseModel):
     qualityProfileId: int = SERVARR_QUALITY_PROFILE_ID
     rootFolderPath: Optional[str] = None
     minimumAvailability: str = "released"
+    # Seerr 在「库里已有但未监控」时会合并两端 tags（`[...movie.tags, ...options.tags]`），
+    # 响应里缺这个字段会直接抛 `movie.tags is not iterable`，整个点播判失败。
+    tags: List[int] = Field(default_factory=list)
     added: Optional[str] = None
 
 
@@ -300,6 +304,32 @@ def _servarr_title_year(title: str, year: str) -> str:
     return f"{title} ({year})" if year else title
 
 
+def _servarr_series_has_multiple_seasons(binding: Dict[str, Any]) -> bool:
+    """按「这部剧本身有几季」判定要不要在任务名里带季号，而不是「本次建了几季」。
+
+    Seerr 的多季点播是一季一次请求（每季一条 request），而且它的 addSeries 只要拿到
+    id 就走 PUT，所以我们每次只新建一季；用 len(left_seasons) > 1 判断的话，
+    逐季点播的任务名永远拿不到季号，13 条任务会全叫同一个名字再被去重成 tmdb1234 / (2)。
+
+    优先看季集映射：TMDB 的 number_of_seasons 会把特别季（season 0）算进去，
+    「1 个正季 + 特别季」不该被当成多季剧；映射拿不到时才退回总季数。
+    """
+    payload = binding if isinstance(binding, dict) else {}
+    season_numbers = set()
+    season_map = payload.get("tmdb_season_episode_map")
+    if isinstance(season_map, dict):
+        for key in season_map.keys():
+            try:
+                number = int(key)
+            except (TypeError, ValueError):
+                continue
+            if number > 0:
+                season_numbers.add(number)
+    if season_numbers:
+        return len(season_numbers) > 1
+    return max(0, int(payload.get("tmdb_total_seasons", 0) or 0)) > 1
+
+
 def _servarr_title_slug(title: str, tmdb_id: int) -> str:
     """Seerr 会把它存进数据库（MediaRequestSubscriber），不能是空值。
 
@@ -349,6 +379,31 @@ def _append_subscription_tasks(new_tasks: List[Dict[str, Any]]) -> List[Dict[str
     save_config(updated)
     schedule_ui_state_push(0)
     return appended
+
+
+def _set_task_enabled(tmdb_id: int, enabled: bool, media_type: str = "movie") -> int:
+    """把某个 tmdb id 的订阅任务改成启用/停用，返回改动条数。
+
+    Seerr 的 Radarr/Sonarr 客户端把「monitored」映射到任务的 enabled：它读到
+    monitored=false 就会 PUT 回来要求恢复监控，回写后 `hasFile`/判重才不会反复失配。
+    """
+    cfg = get_config()
+    tasks = _subscription_tasks(cfg)
+    changed = 0
+    for task in tasks:
+        if str(task.get("media_type", "")) != media_type:
+            continue
+        if _task_tmdb_id(task) != tmdb_id:
+            continue
+        if bool(task.get("enabled", True)) != enabled:
+            task["enabled"] = enabled
+            changed += 1
+    if changed:
+        updated = dict(cfg)
+        updated["subscription_tasks"] = tasks
+        save_config(updated)
+        schedule_ui_state_push(0)
+    return changed
 
 
 def _drop_subscription_tasks(match) -> Dict[str, Any]:
@@ -436,16 +491,22 @@ def _series_tasks_to_sonarr(tasks: List[Dict[str, Any]], tvdb_id: int = 0) -> Op
     )
     # 注意：订阅任务不持久化海报地址（normalize_subscription_task 会丢弃 tmdb_poster_url），
     # 这里不读海报；lookup 端点用的是实时 TMDB binding，才有海报。
+    # folderName / sortTitle 不能用 task.name：剧集任务名带季号（`剧名 (年份) S03`），
+    # 而媒体库与 Seerr 认的是「一部剧一个文件夹」= `剧名 (年份)`，两者必须拆开。
+    series_folder = _servarr_title_year(
+        str(first.get("title", "") or "").strip(),
+        str(first.get("year", "") or "").strip(),
+    ) or str(first.get("name", "") or "")
     return SonarrSeries(
         id=tmdb_id,
         title=str(first.get("title", "") or "").strip() or str(first.get("name", "") or ""),
-        sortTitle=str(first.get("name", "") or ""),
+        sortTitle=series_folder,
         titleSlug=_servarr_title_slug(
             str(first.get("tmdb_original_title", "") or "").strip()
             or str(first.get("title", "") or ""),
             tmdb_id,
         ),
-        folderName=str(first.get("name", "") or ""),
+        folderName=series_folder,
         seasonCount=len(seasons),
         seasons=[SonarrSeason(seasonNumber=season, monitored=True) for season in seasons],
         remotePoster=None,
@@ -503,12 +564,11 @@ def _build_servarr_series_task(
     year: str,
     binding: Dict[str, Any],
     cfg: Dict[str, Any],
-    multi_season: bool,
 ) -> Dict[str, Any]:
     title = str(title or "").strip()
     year = str(year or "").strip()
     name = _servarr_title_year(title, year)
-    if multi_season:
+    if _servarr_series_has_multiple_seasons(binding):
         name = f"{name} S{season:02d}"
     season_episode_map = (binding.get("tmdb_season_episode_map") or {}) if isinstance(binding, dict) else {}
     total_episodes = max(0, int(season_episode_map.get(str(season), 0) or 0))
@@ -572,6 +632,24 @@ async def servarr_tags(_: None = servarr_auth) -> List[ServarrTag]:
 @router.get("/languageprofile", response_model=List[ServarrLanguageProfile])
 async def servarr_language_profiles(_: None = servarr_auth) -> List[ServarrLanguageProfile]:
     return [ServarrLanguageProfile()]
+
+
+@router.get("/queue")
+async def servarr_queue(_: None = servarr_auth) -> Dict[str, Any]:
+    """下载队列：本项目由订阅链路自己跑，没有对外的下载器进度，固定返回空队列。
+
+    Seerr 的「Download Sync」定时任务每分钟拉一次 `/queue`，缺这个端点会一直刷
+    `Unable to get queue from Radarr server`。返回空队列只是「没有下载中项目」，
+    与真实状态一致；点播进度仍在面板的订阅页看。
+    """
+    return {
+        "page": 1,
+        "pageSize": 100,
+        "sortKey": "timeleft",
+        "sortDirection": "ascending",
+        "totalRecords": 0,
+        "records": [],
+    }
 
 
 # ---------------------------------------------------------------- 电影端点
@@ -665,13 +743,20 @@ async def servarr_add_movie(movie: RadarrMovie, _: None = servarr_auth) -> Union
 
 @router.put("/movie", response_model=RadarrMovie)
 async def servarr_update_movie(movie: RadarrMovie, _: None = servarr_auth) -> RadarrMovie:
-    """Seerr 更新电影点播：库里没有就补建，有则原样回读（监控状态暂不支持反转）。"""
+    """Seerr 更新电影点播：库里没有就补建，有则回读（需要时把「未监控」改回监控）。"""
     tmdb_id = max(0, int(movie.tmdbId or 0))
     if tmdb_id <= 0:
         raise HTTPException(status_code=400, detail="请求缺少 tmdbId")
     cfg = get_config()
     existing = _find_movie_task(cfg, tmdb_id)
     if existing:
+        # Seerr 只在「已存在但 monitored=false」时走 PUT，语义就是「重新纳入监控」。
+        # 这里不回写会造成死循环：它读到 monitored=false → 再 PUT → 仍是 false → 点播判失败。
+        if movie.monitored and not bool(existing.get("enabled", True)):
+            _set_task_enabled(tmdb_id, True, media_type="movie")
+            updated = _find_movie_task(get_config(), tmdb_id)
+            if updated:
+                return _movie_task_to_radarr(updated)
         return _movie_task_to_radarr(existing)
     created = await servarr_add_movie(movie, _)
     if isinstance(created, RadarrMovie):
@@ -740,6 +825,10 @@ async def servarr_series_lookup(term: str, _: None = servarr_auth) -> List[Sonar
     except Exception:
         return [SonarrSeries()]
     binding = build_tmdb_task_binding(detail, media_type="tv")
+    if tvdb_id <= 0:
+        # Seerr 按 tvdbId 认剧（Sonarr 扫描也用它反查 TMDB），只带 tmdb: 查询时补上，
+        # 否则这条剧在 Seerr 里没有稳定身份，扫描会 404 且无法判重。
+        tvdb_id = find_tvdb_id_by_tmdb_id(tmdb_id, cfg)
     season_episode_map = binding.get("tmdb_season_episode_map") or {}
     season_numbers = sorted(
         {int(key) for key in season_episode_map.keys() if int(key) > 0}
@@ -809,7 +898,11 @@ async def servarr_series(tvdbId: Optional[int] = None, _: None = servarr_auth) -
         grouped.setdefault(key, []).append(task)
     result = []
     for tmdb_key in sorted(grouped.keys()):
-        series = _series_tasks_to_sonarr(grouped[tmdb_key], tvdb_id=tvdbId or 0)
+        # Seerr 的 Sonarr 扫描会对每条 series 调 TMDB /find/{tvdbId}：
+        # 列表里 tvdbId 为空 → 请求变成 /find/undefined → 404「Failed to process Sonarr media」。
+        # 所以每部剧都必须带上真实 tvdbId；查询参数已带 tvdbId 时直接用，省一次请求。
+        series_tvdb_id = tvdbId or find_tvdb_id_by_tmdb_id(tmdb_key, cfg)
+        series = _series_tasks_to_sonarr(grouped[tmdb_key], tvdb_id=series_tvdb_id)
         if series:
             result.append(series)
     return result
@@ -818,7 +911,9 @@ async def servarr_series(tvdbId: Optional[int] = None, _: None = servarr_auth) -
 @router.get("/series/{tid}", response_model=SonarrSeries)
 async def servarr_series_detail(tid: int, _: None = servarr_auth) -> SonarrSeries:
     cfg = get_config()
-    series = _series_tasks_to_sonarr(_series_season_tasks(cfg, tid))
+    series = _series_tasks_to_sonarr(
+        _series_season_tasks(cfg, tid), tvdb_id=find_tvdb_id_by_tmdb_id(tid, cfg)
+    )
     if not series:
         raise HTTPException(status_code=404, detail="未找到该剧集订阅")
     return series
@@ -878,9 +973,8 @@ async def servarr_add_series(tv: SonarrSeries, _: None = servarr_auth) -> Sonarr
     }
     left_seasons = [season for season in wanted if season not in existing_seasons]
     if left_seasons:
-        multi_season = len(left_seasons) > 1
         new_tasks = [
-            _build_servarr_series_task(tmdb_id, season, title, year, binding, cfg, multi_season)
+            _build_servarr_series_task(tmdb_id, season, title, year, binding, cfg)
             for season in left_seasons
         ]
         appended = _append_subscription_tasks(new_tasks)

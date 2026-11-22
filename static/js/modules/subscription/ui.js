@@ -156,6 +156,8 @@
             const _pMeta = (window.providerMeta || []).find(m => m.name === provider);
             const providerText = _pMeta ? _pMeta.label : (provider === 'quark' ? '夸克' : '115');
             const titleText = String(task?.title || task?.name || '').trim() || '未命名影视';
+            const seasonNo = isTv ? resolveSubscriptionTaskSeasonNo(task) : 0;
+            const seasonText = !isTv ? '' : (multiSeasonMode ? '全季' : (seasonNo > 0 ? `第${seasonNo}季` : ''));
             const savepath = String(task?.savepath || '').trim() || '--';
             const fixedShareLink = String(task?.share_link_url || '').trim();
             const fixedLinkChannelSearch = !!task?.fixed_link_channel_search;
@@ -220,7 +222,7 @@
             const minFileSizeMb = normalizeSubscriptionMinFileSizeMb(task?.min_file_size_mb ?? 0);
             const sizeFilterText = minFileSizeMb > 0 ? `，小于 ${formatSubscriptionMinFileSizeMb(minFileSizeMb)}MB 不导入` : '';
             const strictMatchText = task?.strict_title_match ? '，精准匹配：简介命中不算同剧证据' : '';
-            return `状态：${statusText}（${enabledText}）。${providerText} · ${mediaText}《${titleText}》保存到 ${savepath}${fixedShareText}${shareScopeText}${providerRuleText}${excludeText}${excludeFileText}${sizeFilterText}${strictMatchText}，${modeText}${startEpisodeText}，${episodeText}；${scheduleText}${cooldownText}；${latestText}。`;
+            return `状态：${statusText}（${enabledText}）。${providerText} · ${mediaText}《${titleText}》${seasonText}保存到 ${savepath}${fixedShareText}${shareScopeText}${providerRuleText}${excludeText}${excludeFileText}${sizeFilterText}${strictMatchText}，${modeText}${startEpisodeText}，${episodeText}；${scheduleText}${cooldownText}；${latestText}。`;
         }
 
         function buildSubscriptionTaskProgressBar({ progress = 0, detail = '' } = {}) {
@@ -639,12 +641,36 @@
 
         function buildSubscriptionLastHitBadge(task, taskName = '') {
             const payload = task && typeof task === 'object' ? task : {};
+            const isTv = normalizeSubscriptionMediaType(payload.media_type || 'movie') === 'tv';
+            // 补源任务已入队、还在下载/上传：在命中徽章**前面叠一个**「跨盘补源中」。
+            // 不能只靠「尚未命中」——那会让人以为兜底也没找到资源；也不能顶掉已有
+            // 命中记录，否则「上次命中」的信息就丢了。计数由后端实时聚合，不落库。
+            const copyingCount = Math.max(0, Number(payload.cross_copy_active_count || 0) || 0);
+            const copyingBadgeHtml = copyingCount > 0
+                ? `<span class="subscription-last-hit-badge subscription-last-hit-badge-copying" title="${escapeHtml(`${copyingCount} 个跨盘复制任务正在从夸克下载并上传，完成后会自动更新命中记录`)}">跨盘补源中 · ${copyingCount} 个任务</span>`
+                : '';
+            // 补源失败：资源是找到了，但复制（下载/上传）没成功。和「尚未命中」必须
+            // 一眼分得开，否则用户会以为兜底也没找到、白白去手动找资源。只在没有
+            // 任务在跑时显示：正在重试就直接展示「补源中」，别同时挂一个红标。
+            const failedCount = Math.max(0, Number(payload.cross_copy_failure_count || 0) || 0);
+            const failedReason = String(payload.cross_copy_failure_reason || '').trim();
+            const failedDateText = formatSubscriptionLastHitDateTime(payload.cross_copy_failure_at);
+            const failedBadgeHtml = (failedCount > 0 && copyingCount === 0)
+                ? (() => {
+                    const unit = isTv ? '集' : '个文件';
+                    const failedTitle = [
+                        `最近一次补源失败：${failedReason || '原因未记录'}`,
+                        failedDateText ? `时间：${failedDateText}` : '',
+                        '下一轮订阅会自动重试，也可以到「任务中心」手动重试',
+                    ].filter(Boolean).join('；');
+                    return `<span class="subscription-last-hit-badge subscription-last-hit-badge-failed" title="${escapeHtml(failedTitle)}">补源失败 · ${failedCount} ${unit}</span>`;
+                })()
+                : '';
             const matchedTitle = String(payload.matched_resource_title || '').trim();
             const timestamp = String(payload.last_success_at || '').trim();
             const dateText = formatSubscriptionLastHitDateTime(timestamp);
             const hasDate = !!dateText;
             // 「资源库里已经保存到第几集」和卡片里的「追更进度」取同一个值，避免两处说法不一致
-            const isTv = normalizeSubscriptionMediaType(payload.media_type || 'movie') === 'tv';
             const episodeNo = isTv
                 ? resolveSubscriptionTaskEpisodeProgress(payload, taskName || payload.name).episode
                 : 0;
@@ -657,13 +683,26 @@
             const titleParts = [hasDate ? `最近命中：${dateText}` : baseLabel];
             if (episodeLabel) titleParts.push(`资源库里已保存到 E${episodeNo}`);
             const title = titleParts.join('；');
-            return `<span class="${className}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
+            return `${copyingBadgeHtml}${failedBadgeHtml}<span class="${className}" title="${escapeHtml(title)}">${escapeHtml(label)}</span>`;
         }
 
         function buildSubscriptionLatestMatchText(task) {
             const payload = task && typeof task === 'object' ? task : {};
+            const copyingCount = Math.max(0, Number(payload.cross_copy_active_count || 0) || 0);
+            const failedCount = Math.max(0, Number(payload.cross_copy_failure_count || 0) || 0);
+            const failedReason = String(payload.cross_copy_failure_reason || '').trim();
             const matchedTitle = String(payload.matched_resource_title || '').trim();
             const dateText = formatSubscriptionLastHitDateTime(payload.last_success_at);
+            // 卡片说明文字也得跟上，否则徽章红了、这段还写「最近尚未命中资源」，
+            // 两处说法打架。进行中优先于失败：正在重试就不用再强调上次失败。
+            if (copyingCount > 0) {
+                return `${copyingCount} 个跨盘补源任务正在复制，完成后会自动更新命中记录`;
+            }
+            if (failedCount > 0) {
+                const unit = normalizeSubscriptionMediaType(payload.media_type || 'movie') === 'tv' ? '集' : '个文件';
+                const base = `最近一次补源失败 ${failedCount} ${unit}${failedReason ? `（${failedReason}）` : ''}，下一轮订阅会自动重试`;
+                return matchedTitle && dateText ? `${base}；上一次命中 ${dateText}` : base;
+            }
             if (matchedTitle && dateText) return `最近命中：${matchedTitle} · ${dateText}`;
             if (matchedTitle) return `最近命中：${matchedTitle}（日期未记录）`;
             if (dateText) return `最近命中时间：${dateText}`;
@@ -964,6 +1003,30 @@
         function resolveTaskMultiSeasonMode(task) {
             // 多季合一功能已下线：一律按单季（当前季）处理
             return false;
+        }
+
+        // 剧集订阅要让人一眼看出订的是第几季：多季合一显示「全季」，单季显示 S03，电影不显示。
+        // Seerr 的多季点播是「一季一条任务」，标题又只取剧名，不靠徽章就完全分不清。
+        function resolveSubscriptionTaskSeasonNo(task) {
+            if (normalizeSubscriptionMediaType(task?.media_type || 'movie') !== 'tv') return 0;
+            if (resolveTaskMultiSeasonMode(task)) return 0;
+            return Math.max(1, parseInt(task?.season || '1', 10) || 1);
+        }
+
+        function formatSubscriptionTaskSeasonBadge(task) {
+            if (normalizeSubscriptionMediaType(task?.media_type || 'movie') !== 'tv') return '';
+            if (resolveTaskMultiSeasonMode(task)) return '全季';
+            const seasonNo = resolveSubscriptionTaskSeasonNo(task);
+            return seasonNo > 0 ? `S${String(seasonNo).padStart(2, '0')}` : '';
+        }
+
+        function buildSubscriptionTaskSeasonBadge(task) {
+            const label = formatSubscriptionTaskSeasonBadge(task);
+            if (!label) return '';
+            const seasonNo = resolveSubscriptionTaskSeasonNo(task);
+            const hint = seasonNo > 0 ? `第${seasonNo}季` : '多季合一追更';
+            // 用 sky 系：日间主题有 text-sky-200 的深色覆盖，浅色卡片上也读得清。
+            return `<span class="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-400/25" title="${escapeHtml(hint)}" aria-label="${escapeHtml(hint)}">${escapeHtml(label)}</span>`;
         }
 
         function normalizeTmdbYear(value) {
@@ -2513,6 +2576,11 @@
             container.innerHTML = tasks.map(task => {
                 const taskName = String(task.name || '').trim();
                 const displayTitle = String(task.title || taskName || '').trim() || taskName;
+                const seasonLabel = formatSubscriptionTaskSeasonBadge(task);
+                // title 为空时会回退成 name，此时 name 可能已带季号，避免重复显示。
+                const seasonBadgeHtml = seasonLabel && !displayTitle.toUpperCase().includes(seasonLabel)
+                    ? buildSubscriptionTaskSeasonBadge(task)
+                    : '';
                 const provider = normalizeSubscriptionProvider(task.provider || '115', '115');
                 const providerBadgeHtml = buildSubscriptionProviderBadge(provider);
                 const strictBadgeHtml = task?.strict_title_match
@@ -2628,6 +2696,7 @@
                                 >
                                     <div class="flex flex-wrap items-center gap-2">
                                         <span class="text-lg font-black text-white break-all leading-tight">${escapeHtml(displayTitle)}</span>
+                                        ${seasonBadgeHtml}
                                         ${providerBadgeHtml}
                                         ${crossCopyBadgeHtml}
                                         ${strictBadgeHtml}

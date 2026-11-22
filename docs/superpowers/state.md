@@ -8,19 +8,21 @@
 
 ## 基线
 
-- **更新日期**: 2026-11-02（0.15.12：订阅磁力离线兜底）
-- **分支**: `main`，0.15.1 ~ 0.15.11 已推送；**0.15.12 已改版本号待推送**；tag 最新 `v0.15.11`，Docker 镜像同版本由 GitHub Actions 自动构建（测试不绿就不构建）
-- **版本**: `0.15.12`（2026-11-02：订阅任务新增磁力 / 电驴离线兜底，作为「本盘转存 → 跨盘补源 → 磁力离线」的最后一层，全局开关默认关；候选按「能补的缺集数」排序而非发布时间；死种落失效链接缓存不再重试；候选全失败与盘搜无候选两条路径都不会整季重下）
-- **CI**: 单一工作流 `.github/workflows/ci.yml`（`docker-release.yml` 已并入并移除），**限定 `paths: version.json`，只在发版推送时触发**：`test` job 跑 `compileall` + 全量 `node --check` + `scripts/run_tests.py`，`build-and-push` 用 `needs: test` 挂在后面（`workflow_dispatch` 有 `publish` 开关，关掉只跑测试）。日常开发验证只用本机 `scripts/check.sh`，不要等 CI
+- **更新日期**: 2026-11-17（0.15.25：订阅任务季徽章 + Seerr 任务名按剧带季号；README 重构 606→211 行，部署运维补齐）
+- **分支**: `main`，0.15.18 ~ 0.15.24 已推送；**0.15.25 本地已提交、待用户手动推送**（用户要求：AI 只做本地提交，push/tag/release 由他触发）；tag 打到 `v0.15.22`，**0.15.23~0.15.25 均未打 tag / 未发 release**，Docker 镜像同版本由 GitHub Actions 自动构建（测试不绿就不构建）
+- **版本**: `0.15.25`（2026-11-17：订阅卡片季徽章 `S03` / 「全季」+ 简介「第N季」（`static/js/modules/subscription/ui.js`）；`servarr._servarr_series_has_multiple_seasons` 按该剧 TMDB 季数决定任务名是否带 `S%02d`，`_build_servarr_series_task` 去掉 `multi_season` 形参；`_series_tasks_to_sonarr` 的 `folderName` / `sortTitle` 固定用 `剧名 (年份)`；README 606→211 行 + `docs/{cross-copy,cli,webhook,configuration,browser-script}.md` 新增。`tests.test_servarr_api` 60 条、`test_subscription_ui_frontend`、`test_quick_import_frontend` 全绿）
+- **CI**: 单一工作流 `.github/workflows/ci.yml`（`docker-release.yml` 已并入并移除），**限定 `paths: version.json`，只在发版推送时触发**：`test` job 跑 `compileall` + `scripts/check_js_syntax.py`（复制成 `.mjs` 再 `node --check`；裸 `node --check` 对 ESM 文件静默放过，`--experimental-default-type=module` 在 Node 23+ 又被移除，两条路都走过弯路）+ `scripts/run_tests.py`，`build-and-push` 用 `needs: test` 挂在后面（`workflow_dispatch` 有 `publish` 开关，关掉只跑测试）。日常开发验证只用本机 `scripts/check.sh`，不要等 CI
 - **本地不入库文件**: `AGENTS.md` / `CLAUDE.md` / `.workbuddy/` / `.claude/` / `.worktrees/` 是本机开发用，**按约定不入库**。任何测试/代码读它们前必须判存在（`test_modules_doc` 已这么做），否则干净 clone 跑测试必挂。
 - **运行环境**: `docker compose` 服务名 `115-media-hub-test`（应用本体），端口 18080；`/app/storage` 已映射到宿主机 `/Users/xianer/Documents/docker/115strmxianer/storage`（virtiofs，空间读数正常）。挂载路径与端口已改为从根目录 `.env` 读取（模板 `.env.example`），本机 `.env` 写的是原来的绝对路径
-- **最近提交**: `f6e7f09` 修磁力兜底排序带出的两个问题（上报挂错资源、全高清误判整季包）；其前 `9d4297e` 挑包排序、`74fe7c4` 审查修复、`bfd56f5` 功能本体；再前 `3196a86` 发版 0.15.11 已推送、tag `v0.15.11`
-- **工作区**: 0.15.12 发版四件套（`version.json` / `CHANGELOG.md` / `README.md` / `state.md` / `handoff.md`）已改，待 push → tag → release；仓库根无探针残骸
+- **最近提交**: `f9f7d8e` 桥翻页游标改按实际返回条数推进；`ba9701c` 桥代 Seerr 翻页；`0cb5446` 发版 0.15.23（剧集列表补 tvdbId）
+- **工作区**: 干净（0.15.26 发版四件套已改：`version.json` / `CHANGELOG.md` / `README.md` / `state.md`）。本轮内容：① 订阅卡片季徽章 + servarr 任务名按剧带季号（`app/routes/servarr.py` / `static/js/modules/subscription/ui.js` + 两套测试）；② README 重构（606→211 行）与 `docs/{cross-copy,cli,webhook,configuration,browser-script}.md` 新增；③ 设置路径旧名修正（README / Seerr 教程 / `templates/partials/modals/monitor.html` / `static/js/index.js` 帮助文案）。仓库根无探针残骸；④ **未发版**：跨盘补源改为「转存前只读评估候选 → 按能补缺集数择优」（`subscription_cross_copy._evaluate_share_candidate` / `_choose_share_plan`），补源命中日志转 `success`，订阅卡片新增「跨盘补源中 · N 个任务」徽章（`subscription_state.cross_copy_active_counts`）；CHANGELOG 已计入 `[0.15.26]`，**真机复核对应用户待办第 14 项**；⑤ 补源失败可见（`_fail_job` 对订阅补源也打 `progress_state='pending'`→定时器成组写一条 warn 日志，卡片红色「补源失败 · N 集」由 `subscription_state.cross_copy_failure_counts()` 实时查表，24h 窗口 + 失败后无成功才显示）、候选预筛（`candidate_wait_reason`：进行中/冷却中的分享**在只读扫描之前**整跳，补源排队期间不再重扫夸克目录）、失效分享冷却（`share_candidate_cooldown_minutes`：单条 60 分钟 / ≥3 条 360 分钟，到期自动放行）；⑥ **emby-bridge 顶替「最近添加扫描」**：Seerr 的 `Items/Latest?Limit=12` 只判重最近 12 条、其余新片等 24h 全量扫描才轮到（用户现象：手动存的电影有的绿有的不绿），桥改写为按 `DateCreated` 降序拉最近 `_LATEST_ITEMS_LIMIT`(500) 条（`emby_bridge.py` T7，缺 ParentId 透传）。
 
 
 
 ## 最近一次验证
 
+- **跨盘补源去重 + 失败可见（2026-11-18，0.15.26）**：`scripts/check.sh --all` **2255 条零失败**（113.4s，handoff 22598/32768，`git diff --check` 通过）；`tests.test_subscription_cross_copy` **101 条**（新增 `TestCandidateSelection` 3 条、`TestCrossCopyActiveCount` 2 条、`TestCandidatePregate` 4 条（进行中不扫描 / 单条失败冷却 / 成片失败长冷却 / 冷却过期放行）、`TestCrossCopyFailureCount` 4 条（含「同集重试多次只算 1 集」））、`tests.test_cross_copy_progress` **30 条**（新增 4 条：失败打标记 / 手动失败不打 / 失败组成组 warn 且不改成功字段 / 成功失败混组分开收尾）、`tests.test_subscription_ui_frontend` **28 条**（新增 4 条徽章）。**未在容器内跑全量**。
+- **0.15.13 发版前**（2026-11-15）：本机 `scripts/run_tests.py` **全量 2161 条零失败**（124.3s）；`scripts/check.sh --changed` 全通过（compileall + `node --check` + `git diff --check` + handoff 体积 5606/32768）。issue #18 两个复现用例修复后输出与预期一致（`raw_text_only_match` / 文件数 0），正例（精确片名、频道前缀+画质标签）仍匹配。**过程中发现并修掉一个连带回归**：视频白名单若只收视频，刮削改名链路会丢外挂字幕（`test_scraper_batch_organize` 2 条挂），已改为「视频 ∪ 外挂字幕」。**未在容器内跑全量**。
 - **0.15.12 发版前**（2026-11-02）：`tests.test_subscription_magnet_offline_fallback` **32 条零失败**（新增功能 + 排序 + 上报一致性）；订阅相关 7 模块（磁力兜底 / 跨盘补源 / 手动离线 / UI / modules_doc / 离线清理 / 命中冷却）**203 条零失败**；`scripts/check.sh --changed` 全通过（compileall + `node --check` + `git diff --check` + handoff 体积 31755/32768）。**未在容器内跑全量**（本机沙箱对 unlink 有拦截，全量里依赖临时目录清理的模块会假失败）。真机验证项见待办 A-10。
 - **0.15.11 发版前**（2026-10-31）：`scripts/run_tests.py --changed` **2118 条零失败**（142.9s）；`test_servarr_api` 由 36 条扩到 **49 条零失败**，新增 PUT /movie 两条、command 三条、episode 一条、删除精确匹配两条、剧集落点与 slug 三条、TMDB 失败 502 两条、回退旧保存目录一条。作者原分支是 **36 条挂 6 条**（改契约没改断言）。**未在容器内跑全量**。
 - **0.15.10 发版前**（2026-10-26）：新增 `tests/test_subscription_hit_cooldown.py` **24 条零失败**；订阅相关 8 模块 **212 条零失败**（含 `test_servarr_api` / `test_subscription_ui_frontend` / `test_subscription_cross_copy`）；`compileall` / `node --check ui.js` / `git diff --check` 通过。另用真实函数跑 4 天时间线模拟（日更剧、每集 20:30 上线）：命中后自动查询从每天 12 次降到 3 次，每集仍在上线后 2 小时内命中，没有「冷却挡掉下一集」。**未在容器内跑全量**。
@@ -44,7 +46,7 @@
 
 1. **升到 0.15.11 并重启**（含 Seerr 点播补齐与保存目录拆分、0.15.10 的命中后冷却与已完结停查、0.15.9 的补源触发监控、0.15.8 的断点回退；此前不少修复只是 `docker cp` 热更文件，重启后才算正式生效）：`docker compose up -d --build`。**重启后先看设置页**：「后台安全管理」里会出现「电影点播保存目录 / 电视剧点播保存目录」两个输入框，原来的「点播默认保存目录」不再显示但仍作为回退值保留。
 2. **真机看一眼冷却是否生效（0.15.10 新增，只有单测 + 时间线模拟）**：找一个日更 / 周更且绑了 TMDB 的剧集任务，等它命中一集后看两处——① 卡片简介会写「命中后按播出排期冷却」，② 「下次执行」跳到下一集播出前（日更约 20 小时后、周更约 6 天后），且这段时间不再跑；手动点「运行」仍应立刻执行。若「下次执行」还停在 2 小时后，先确认该任务 `tmdb_id > 0`（没有 TMDB 绑定就没有排期，冷却无从推算，这是预期行为）。冷却方式在任务弹窗「自动查询」区块可改成手动小时数或关闭。
-3. **真机联调 Seerr 点播对接（0.15.11 起流程变了，按新教程走）**：`docs/seerr-setup-guide.md` 起 Seerr / Jellyfin 测试容器 → 面板「后台安全管理」生成 API Key、填**两个**保存目录 → Seerr 里加 Radarr / Sonarr 各一条（地址 `host.docker.internal`，Root Folder 选 **`/`**）。预期四步都成立：① 点电影 → 订阅页出现电影任务，落 `<电影目录>/片名 年份/`；② 点剧集 → 每季一条任务，落 `<电视剧目录>/剧名 (年份)/Season NN/`；③ 在 Seerr 里点「重新搜索」→ 面板订阅日志真的多一轮搜索（`POST /command` 已接通）；④ 删除请求 → 对应订阅任务消失，**无关任务不受影响**（回归钉：只按 tmdbId 精确匹配）。Seerr 剧集详情页的「剧集清单」是空的属预期（`GET /episode` 恒空）。
+3. **真机联调 Seerr 点播对接（0.15.11 起流程变了，按新教程走）**：`docs/seerr-setup-guide.md` 起 Seerr / Jellyfin 测试容器 → 面板「后台安全管理」生成 API Key、填**两个**保存目录 → Seerr 里加 Radarr / Sonarr 各一条（地址 `host.docker.internal`，Root Folder 选 **`/`**）。预期四步都成立：① 点电影 → 订阅页出现电影任务，落 `<电影目录>/片名 年份/`；② 点剧集 → 每季一条任务，落 `<电视剧目录>/剧名 (年份)/Season NN/`；③ 在 Seerr 里点「重新搜索」→ 面板订阅日志真的多一轮搜索（`POST /command` 已接通）；④ 在 Seerr 里点「从 Sonarr 中删除」→ 对应订阅任务消失，**无关任务不受影响**（回归钉：只按 tmdbId 精确匹配）；只点「删除请求」不会删面板任务（Seerr 删请求不调 Radarr/Sonarr，属预期）。Seerr 剧集详情页的「剧集清单」是空的属预期（`GET /episode` 恒空）。
 4. **验证坏断点自愈（0.15.8 新增）**：现网那条报「续传起始偏移未按分段边界对齐（3828076306）」的补源任务，重建镜像后直接点「重试」——预期只补最后约 2.9MB、算完哈希后上传成功，不再需要「删除记录」。日志里应有 `cross-cloud resume offset 3828076306 not segment-aligned, rewinding to 3825205248`。
 5. **跑完一次完整补源**（现在只差最后一段）：把取消的 3 条任务（`id=12/13/14`）点「重试」——前两条已有断点会续传，不必重下 214MB 以上的部分；预期看到落到 `115连载中/光阴之外 (2025)/Season 01` 并各出一个文件、夸克 `/云下载/跨盘中转/光阴之外` 三个中转副本被自动删。**0.15.9 起还应看到（补源触发监控，本次新修）**：订阅日志出现「跨盘补源已触发监控精准刷新」，「文件夹监控」页面对应任务自动跑一轮，「本地文件」页签里出现改名后的 `片名 (年份) - S01E42.strm`；若那里还是分享原名 `S01E42.strm`，说明改名没生效（查「入库后整理」开关与 TMDB 绑定）。**不打算重试的话要清中转目录**，那 3 个文件约 10.3GB 占着夸克配额。
 6. 测试产物清理（都在各盘「跨盘复制测试」文件夹，确认不要就整目录删）：115 侧 `xcopy-a/b/c-aliyun/pan115`、`秒传验证`、`文件夹用例`、`xcopy-d-quark-src-3m.bin`、`监控联动`（已空）；阿里侧 `xcopy-a/b/c`、`文件夹用例`；夸克侧 `xcopy-d-quark-src-3m.bin`（原片）+ 空的「跨盘复制自测」。任务记录 14 条界面点「清空复制」即可。
@@ -53,8 +55,14 @@
 9. **验证补源进度回写 + 通知合并**（2026-10-23 新增，仅单测 + 容器全量）：下一次实际补源落地后，① 群里只该收到 **1 条**「订阅更新成功」（带「来源：跨盘补源（夸克网盘 → 115网盘）」与新增集数）；② 订阅界面「最近命中 · N天前 · 已到 EXX」、追更进度前进到补进来的最高集、detail 出现「跨盘补源完成：从夸克补入 N 个文件（E42~E44）」。若补源任务已完成但界面没变，先查 `cross_copy_jobs.progress_state`（`pending` = 等定时器、`done` = 已写回）；若还是逐条「跨盘复制完成」，去设置页确认「订阅更新成功推送」是否打开（关着会走兜底老路径）。
 10. **验证订阅磁力离线兜底（2026-11-02 新增，仅单测）**：设置页「PanSou 盘搜」打开「订阅任务磁力离线兜底」（默认关），挑一个 115 剧集任务、故意让它缺集（把 `last_episode` 改小或等新集）。预期：① 补源能拿到时不出现磁力日志；② 补源也拿不到时日志出现「磁力离线兜底：本盘与跨盘补源都未拿到缺失集」，随后 115 离线任务入库、文件落到 `Season NN`；③ 任务状态变「已完成」且群里有 1 条成功通知。死种应被 `subscription_invalid_link_cache` 挡住、下一轮不再重试。④ 额外验一条容易翻车的：盘搜无候选但本盘已有前几集（例如临时改坏关键词），磁力整包下完应该只入库缺的集，不能把整季重复搬进 Season。
 
-### B. 已真机验证通过（勿重复）
+11. **验证精准匹配修复（0.15.13 新增，仅单测）**：挑一个开着「精准匹配」的剧集任务跑一轮，看两点——① 日志里不再出现「简介提到剧名就被判同剧」的候选（`match_reason` 应为 `raw_text_only_match` 而不是 `identity_title_match`）；② 分享里混着的海报 / NFO 不再进「已选文件」清单，统计里「按类型跳过」有数。反例：正常的精确片名资源仍要能命中，命中不了就把该任务的精准匹配关掉（默认就是关的）。
 
+12. **验证 Emby 兼容桥（2026-11-17 新功能，单测 + 端到端已过，仅差真机接 Seerr）**：按 `specs/2026-11-17-emby-bridge-for-seerr-design.md` §6 验收——① 设置页「播放与影视库」里开 `emby_bridge_enabled`、填极影视地址（`http://192.168.0.2:8021` 内网地址）与媒体库账号密码；② 在 Seerr「设置 → 媒体服务器」加一台 Emby 服务器，地址填面板地址、URL Base 填 `emby-bridge`、账号密码填极影视媒体库账号；③ 同步完成后，搜索库里已有影片应显示「可获得」而不是「可请求」（判重改写的验证点）。**验证前不要删现有 Jellyfin**；桥只负责判重，点片后下载/补源仍走 Radarr/Sonarr 点播对接。关掉 `emby_bridge_enabled` 后 `/emby-bridge/*` 应全部 404、其它功能不受影响。
+
+13. **重跑 Seerr 的 Sonarr 扫描（0.15.23 新增）**：升级并重启面板后，在 Seerr「设置 → 作业和缓存」手动跑一次「Sonarr Scan」，日志里不该再出现 `Failed to process Sonarr media ... 404`；随后搜索已成库的剧（如《阴光之外》）应显示「可获得」而不是「提交请求」。仍失败的个别剧，多半是 TMDB 上没有对应 tvdbId（部分国漫），属数据源缺失。
+14. **验证 0.15.26 的补源去重与可见性（新增，仅单测 + 本机全量）**：升级重启后挑一个新剧任务（115 里一集都没有）跑一次补源，看四点——① 夸克 `/云下载/跨盘中转/<任务名>` 只落 **1 份** E01~EN，不再出现 3 份；② 115 里只复制 1 遍，且不再多出「某剧 4K 全季」这一层；③ 补源进行期间卡片显示绿色「跨盘补源中 · N 个任务」，不是「尚未命中」；④ 故意让一集复制失败，卡片应出现红色「补源失败 · N 集」并在订阅日志留一条 warn。**注意**：历史脏数据不自动清，夸克那几份中转副本按 `cross_copy_staging_retention_days`(7 天) 进回收站，115 里多出来的目录要手动删。
+
+### B. 已真机验证通过（勿重复）
 - 阿里 ↔ 115 双向、秒传、文件夹复制、多分片+分片重试、双任务并行。
 - **订阅补源触发 + 转存 + 注册 + 落点（2026-10-22 真机）**：115 任务自动判定缺集 → 夸克搜到候选 → 只转存缺的 3 集 → 注册 3 条 `origin=subscription` 任务 → 落 `Season 01`，全部成立。
 - 订阅补源**下游链路**（注册→复制→删源→原片安全）、监控目录联动（复制落监控目录→扫描→STRM）。

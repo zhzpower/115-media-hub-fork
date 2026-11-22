@@ -142,59 +142,56 @@ function buildAuthSectionSummary() {
 
 function buildSettingsSectionSummary(key) {
     switch (key) {
-        case 'auth':
+        case 'account':
             return buildAuthSectionSummary();
-        case 'strm': {
+        case 'library': {
             const base = settingsValue('strm_proxy_base_url');
             const rate = settingsValue('api_115_rate_limit_seconds');
-            return [base ? '对外地址已填' : '未填对外地址', rate ? `限频 ${rate}s` : ''].filter(Boolean).join(' · ');
+            const servarrConfigured = !!settingsValue('servarr_api_key') || !!latestSettingsSensitiveMeta.servarr_api_key;
+            return [
+                base ? '对外地址已填' : '未填对外地址',
+                rate ? `限频 ${rate}s` : '',
+                servarrConfigured ? '点播接口已开启' : '点播接口未开启',
+            ].filter(Boolean).join(' · ');
         }
-        case 'tg': {
+        case 'sources': {
             const total = String(document.getElementById('resource-source-total-count')?.textContent || '0').trim();
             const search = String(document.getElementById('resource-source-search-count')?.textContent || '0').trim();
-            return `频道 ${total} 个 · 参与搜索 ${search} 个`;
+            const pansou = settingsChecked('pansou_enabled') ? 'PanSou 已启用' : 'PanSou 未启用';
+            return `频道 ${total} 个 · 参与搜索 ${search} 个 · ${pansou}`;
         }
-        case 'pansou':
-            if (!settingsChecked('pansou_enabled')) return '未启用';
-            return `已启用 · ${settingsValue('pansou_base_url') || '未填服务地址'}`;
-        case 'proxy': {
-            if (!settingsChecked('tg_proxy_enabled')) return '未启用';
-            const protocol = settingsValue('tg_proxy_protocol') || 'http';
-            const host = settingsValue('tg_proxy_host') || '未填地址';
-            const port = settingsValue('tg_proxy_port');
-            return `已启用 · ${protocol}://${host}${port ? ':' + port : ''}`;
+        case 'metadata': {
+            const tmdb = settingsChecked('tmdb_enabled')
+                ? `TMDB ${settingsValue('tmdb_language') || 'zh-CN'}`
+                : 'TMDB 未启用';
+            const ai = settingsChecked('ai_match_enabled')
+                ? `AI ${settingsValue('ai_match_model') || '已启用'}`
+                : 'AI 未启用';
+            const noise = settingsLineCount('scraper_noise_phrases') + settingsLineCount('scraper_standalone_noise_words');
+            return `${tmdb} · ${ai} · 过滤词 ${noise} 条`;
         }
-        case 'tmdb':
-            if (!settingsChecked('tmdb_enabled')) return '未启用';
-            return `已启用 · ${settingsValue('tmdb_language') || 'zh-CN'} / ${settingsValue('tmdb_region') || 'CN'}`;
-        case 'ai': {
-            if (!settingsChecked('ai_match_enabled')) return '未启用';
-            const model = settingsValue('ai_match_model') || '未填模型';
-            const concurrency = settingsValue('ai_match_max_concurrency') || '3';
-            const confidence = settingsValue('ai_match_min_confidence') || '60';
-            return `已启用 · ${model} · 并发 ${concurrency} · 阈值 ${confidence}`;
-        }
-        case 'notify': {
+        case 'network': {
             const channel = settingsValue('notify_channel') === 'wecom_app' ? '企业微信应用' : '企业微信群机器人';
             const switches = ['notify_push_enabled', 'notify_monitor_enabled', 'cross_copy_notify_subscription', 'cross_copy_notify_manual'].filter(id => settingsChecked(id)).length;
             return `${channel} · ${switches}/4 个推送开关`;
         }
-        case 'security': {
+        case 'proxy': {
+            return settingsChecked('tg_proxy_enabled')
+                ? `代理 ${settingsValue('tg_proxy_protocol') || 'http'}://${settingsValue('tg_proxy_host') || '未填'}${settingsValue('tg_proxy_port') ? ':' + settingsValue('tg_proxy_port') : ''}`
+                : '代理未启用';
+        }
+        case 'system': {
             const account = settingsValue('username') ? '账号已填' : '账号未填';
             const secretConfigured = !!settingsValue('webhook_secret') || !!latestSettingsSensitiveMeta.webhook_secret;
-            const servarrConfigured = !!settingsValue('servarr_api_key') || !!latestSettingsSensitiveMeta.servarr_api_key;
-            return `${account} · ${secretConfigured ? '签名密钥已配置' : '签名密钥未配置'}${servarrConfigured ? ' · 点播接口已开启' : ''}`;
-        }
-        case 'storage': {
             const dir = String(latestStorageState.dir || '').trim();
-            if (!dir) return '读取中…';
-            const probe = latestStorageState.probe;
-            if (!probe?.ok) return '暂存目录不可用';
-            const free = formatStorageBytes(probe.free_bytes);
-            return latestStorageState.isDefault ? `默认目录 · 剩余 ${free}` : `自定义目录 · 剩余 ${free}`;
+            let storage = '暂存目录读取中…';
+            if (dir) {
+                const probe = latestStorageState.probe;
+                if (!probe?.ok) storage = '暂存目录不可用';
+                else storage = `${latestStorageState.isDefault ? '默认' : '自定义'}暂存 · 剩余 ${formatStorageBytes(probe.free_bytes)}`;
+            }
+            return `${account} · ${secretConfigured ? '签名密钥已配置' : '签名密钥未配置'} · ${storage}`;
         }
-        case 'filter':
-            return `复合词 ${settingsLineCount('scraper_noise_phrases')} 条 · 独立词 ${settingsLineCount('scraper_standalone_noise_words')} 条`;
         default:
             return '';
     }
@@ -217,6 +214,7 @@ export function initSettingsSectionNav() {
 
     if (page.dataset.settingsSectionNavReady !== '1') {
         page.dataset.settingsSectionNavReady = '1';
+        initSettingsSubgroupAnchors(cards);
         nav.innerHTML = cards.map((card) => {
             const key = settingsSectionKey(card);
             const step = String(card.dataset.settingsStep || '').trim();
@@ -273,6 +271,63 @@ export function initSettingsSectionNav() {
         }
     }
     refreshSettingsSectionSummaries();
+}
+
+// 组内锚点：在每个大组顶部注入一行子块快捷跳转，点击平滑滚动到对应子块并高亮。
+// 锚点标签优先取子块上的 data-settings-anchor（短名），否则退回取标题文字（去掉内嵌按钮）。
+function settingsSubgroupAnchorLabel(group) {
+    if (group.dataset && group.dataset.settingsAnchor) {
+        return String(group.dataset.settingsAnchor).trim();
+    }
+    const title = group.querySelector('.settings-subgroup-title');
+    if (!title) return '';
+    const clone = title.cloneNode(true);
+    clone.querySelectorAll('button, [role="button"]').forEach((el) => el.remove());
+    return String(clone.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+function initSettingsSubgroupAnchors(cards) {
+    cards.forEach((card) => {
+        const body = card.querySelector('.settings-section-body');
+        if (!body) return;
+        const groups = Array.from(body.querySelectorAll('[data-settings-subgroup]'));
+        if (groups.length < 2) return; // 只有一个子块时不加锚点，避免冗余
+
+        const existing = card.querySelector('.settings-subgroup-anchors');
+        if (existing) existing.remove();
+
+        const bar = document.createElement('div');
+        bar.className = 'settings-subgroup-anchors';
+        bar.setAttribute('role', 'navigation');
+        bar.setAttribute('aria-label', '组内快捷跳转');
+
+        groups.forEach((group, idx) => {
+            const label = settingsSubgroupAnchorLabel(group);
+            if (!label) return;
+            const anchorId = 'subgroup-anchor-' + settingsSectionKey(card) + '-' + idx;
+            group.setAttribute('data-settings-subgroup-id', anchorId);
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'settings-subgroup-anchor';
+            btn.textContent = label;
+            btn.setAttribute('data-settings-subgroup-target', anchorId);
+            btn.addEventListener('click', (event) => {
+                event.preventDefault();
+                const target = body.querySelector('[data-settings-subgroup-id="' + anchorId + '"]');
+                if (!target) return;
+                const top = target.getBoundingClientRect().top + window.scrollY - settingsSectionScrollOffset();
+                window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+                bar.querySelectorAll('.settings-subgroup-anchor').forEach((b) => b.classList.remove('is-active'));
+                btn.classList.add('is-active');
+            });
+            bar.appendChild(btn);
+        });
+
+        if (bar.children.length) {
+            body.insertBefore(bar, body.firstChild);
+        }
+    });
 }
 
 function escapeHtml(value = '') {
@@ -346,8 +401,101 @@ function formatFavoriteDirLines(items = []) {
         .join('\n');
 }
 
-function parseKeywordLines(value = '', maxItems = 200) {
-    const seen = new Set();
+/* ---------------- 网盘目录选择器（设置页统一入口） ----------------
+   复用「文件夹监控」那套选择弹窗（provider 感知、可新建目录），
+   传空 targetInputId + onPick 回调，选择结果以相对路径回传，
+   避免用户在设置页手打「电影/新片」这种路径打错一个字就落错目录。 */
+
+function settingsToast(message, tone = 'info', duration = 2600) {
+    if (typeof window.showToast === 'function') {
+        window.showToast(message, { tone, duration, placement: 'top-center' });
+    }
+}
+
+function openSettingsFolderPicker({
+    provider = '115',
+    initialPath = '',
+    title = '',
+    summary = '',
+    onPick,
+} = {}) {
+    const opener = window.openMonitorFolderModal;
+    if (typeof opener !== 'function') {
+        settingsToast('目录选择器还没加载好，请刷新页面重试或直接手动填写路径', 'warn', 3200);
+        return;
+    }
+    opener('', provider, {
+        title,
+        summary,
+        pathLabel: '当前目录',
+        initialPath: normalizeFavoriteDirPath(initialPath),
+        onPick,
+    });
+}
+
+function applyPickedRelativePath(input, picked, { emptyMessage = '不能选择网盘根目录，请进到具体文件夹再选' } = {}) {
+    const relativePath = normalizeFavoriteDirPath(picked?.relative_path || '');
+    if (!relativePath) {
+        settingsToast(emptyMessage, 'warn', 3000);
+        return '';
+    }
+    if (input) input.value = relativePath;
+    return relativePath;
+}
+
+export function pickServarrSavepath(kind = 'movie') {
+    const isTv = String(kind) === 'tv';
+    const input = document.getElementById(isTv ? 'servarr_tv_savepath' : 'servarr_movie_savepath');
+    openSettingsFolderPicker({
+        provider: '115',
+        initialPath: String(input?.value || ''),
+        title: isTv ? '选择电视剧点播保存目录' : '选择电影点播保存目录',
+        summary: '选择后会写成 115 网盘根目录下的相对路径（不带 /115 前缀）。',
+        onPick: (picked) => applyPickedRelativePath(input, picked),
+    });
+}
+
+export function pickMagnetStagingRoot() {
+    const input = document.getElementById('magnet_staging_root');
+    openSettingsFolderPicker({
+        provider: '115',
+        initialPath: String(input?.value || ''),
+        title: '选择磁力中转目录',
+        summary: '离线下载先落到这里，命中文件后再移动入库。建议选一个不参与扫描的独立目录。',
+        onPick: (picked) => applyPickedRelativePath(input, picked),
+    });
+}
+
+export function appendFavoriteDirFromPicker(provider = '115') {
+    const providerName = String(provider || '').trim() || '115';
+    const textarea = document.querySelector(`[data-resource-favorite-provider="${providerName}"]`)
+        || document.getElementById(`resource_favorite_dirs_${providerName.replace(/[^A-Za-z0-9_-]/g, '_')}`);
+    if (!textarea) return;
+    openSettingsFolderPicker({
+        provider: providerName,
+        initialPath: '',
+        title: `添加${providerName === '115' ? ' 115' : ` ${providerName} `}常用目录`,
+        summary: '选中的目录会追加到上面的列表，名称默认取文件夹名，保存后出现在资源导入弹窗的快捷按钮里。',
+        onPick: (picked) => {
+            const relativePath = normalizeFavoriteDirPath(picked?.relative_path || '');
+            if (!relativePath) {
+                settingsToast('不能把网盘根目录加成常用目录，请进到具体文件夹再选', 'warn', 3000);
+                return;
+            }
+            const items = parseFavoriteDirLines(textarea.value || '');
+            if (items.some(item => item.path === relativePath)) {
+                settingsToast('这个目录已经在列表里了', 'info', 2200);
+                return;
+            }
+            const name = relativePath.split('/').filter(Boolean).pop() || relativePath;
+            items.push({ name: name.slice(0, 32), path: relativePath });
+            textarea.value = formatFavoriteDirLines(items);
+            settingsToast(`已添加常用目录：${relativePath}`, 'success', 2600);
+        },
+    });
+}
+
+function parseKeywordLines(value = '', maxItems = 200) {    const seen = new Set();
     return String(value || '')
         .split(/\r?\n/)
         .map(line => line.trim())
@@ -374,10 +522,14 @@ export function renderResourceFavoriteDirSettings(favoriteDirs = {}) {
         const providerLabel = String(p.label || providerName).trim();
         const textareaId = `resource_favorite_dirs_${providerName.replace(/[^A-Za-z0-9_-]/g, '_')}`;
         return `
-            <label class="block">
+            <div class="block">
                 <span class="text-xs text-slate-500">${escapeHtml(providerLabel)} 常用目录</span>
                 <textarea id="${escapeHtml(textareaId)}" data-resource-favorite-provider="${escapeHtml(providerName)}" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm mt-1 min-h-[110px]" placeholder="电影=影视/电影&#10;电视剧=影视/电视剧">${escapeHtml(formatFavoriteDirLines(source[providerName] || []))}</textarea>
-            </label>
+                <div class="mt-2 flex flex-wrap items-center gap-2">
+                    <button type="button" data-favorite-dir-picker="${escapeHtml(providerName)}" onclick="appendFavoriteDirFromPicker('${escapeHtml(providerName)}')" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-100 text-xs font-bold">从网盘选目录加入</button>
+                    <span class="text-[11px] text-slate-500">也可以手动按「名称=路径」一行一个填写</span>
+                </div>
+            </div>
         `;
     }).join('');
 }
@@ -445,7 +597,10 @@ function collectSettingsPayload({
         'servarr_api_key',
         'servarr_default_savepath',
         'servarr_movie_savepath',
-        'servarr_tv_savepath'
+        'servarr_tv_savepath',
+        'emby_bridge_upstream',
+        'emby_bridge_username',
+        'emby_bridge_password'
     ];
     const sensitiveFieldSet = new Set(Array.isArray(sensitiveSettingFields) ? sensitiveSettingFields : []);
     standardIds.forEach((id) => {
@@ -468,6 +623,8 @@ function collectSettingsPayload({
     cfg.ai_match_enabled = !!document.getElementById('ai_match_enabled')?.checked;
     cfg.pansou_enabled = !!document.getElementById('pansou_enabled')?.checked;
     cfg.subscription_magnet_offline_fallback = !!document.getElementById('subscription_magnet_offline_fallback')?.checked;
+    cfg.emby_bridge_enabled = !!document.getElementById('emby_bridge_enabled')?.checked;
+    cfg.emby_bridge_allow_public = !!document.getElementById('emby_bridge_allow_public')?.checked;
     cfg.resource_favorite_dirs = collectResourceFavoriteDirs();
     cfg.scraper_noise_phrases = parseKeywordLines(document.getElementById('scraper_noise_phrases')?.value);
     cfg.scraper_standalone_noise_words = parseKeywordLines(document.getElementById('scraper_standalone_noise_words')?.value);
@@ -1606,7 +1763,10 @@ export function renderMagnetProviderSetting(cfg) {
             </div>
             <label class="block p-3 pt-0">
                 <span class="text-xs text-slate-500">磁力中转目录（115 离线下载先落到这里，命中文件再移动入库）</span>
-                <input id="magnet_staging_root" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm mt-1" value="${escapeHtml(stagingRoot)}" placeholder="云下载/磁力中转">
+                <div class="mt-1 flex flex-col sm:flex-row gap-2">
+                    <input id="magnet_staging_root" class="w-full sm:flex-1 bg-slate-900 border-slate-700 rounded-xl p-3 text-sm" value="${escapeHtml(stagingRoot)}" placeholder="云下载/磁力中转">
+                    <button type="button" onclick="pickMagnetStagingRoot()" class="px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold whitespace-nowrap">选择目录</button>
+                </div>
             </label>
         </div>
     `;
@@ -2209,6 +2369,9 @@ if (typeof window !== 'undefined') {
     window.renderProviderAuthBlocks = renderProviderAuthBlocks;
     window.renderMagnetProviderSetting = renderMagnetProviderSetting;
     window.renderResourceFavoriteDirSettings = renderResourceFavoriteDirSettings;
+    window.pickServarrSavepath = pickServarrSavepath;
+    window.pickMagnetStagingRoot = pickMagnetStagingRoot;
+    window.appendFavoriteDirFromPicker = appendFavoriteDirFromPicker;
     window.toggleProviderBlock = toggleProviderBlock;
     window.toggleProviderEnabled = toggleProviderEnabled;
     window.testProviderCookie = testProviderCookie;

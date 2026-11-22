@@ -60,6 +60,14 @@ FAKE_TV_DETAIL = {
     "episode_mode": "seasonal",
 }
 
+# 全剧只有 1 季：任务名不该带季号（否则单季剧会平白多出 S01，与手动建的订阅不一致）
+FAKE_TV_SINGLE_SEASON_DETAIL = {
+    **FAKE_TV_DETAIL,
+    "total_episodes": 22,
+    "total_seasons": 1,
+    "season_episode_map": {"1": 22},
+}
+
 
 class _Patched:
     """_patched 上下文的产出：内存配置 + 各 mock。"""
@@ -116,11 +124,13 @@ class ServarrApiTestBase(unittest.TestCase):
         tv_detail=None,
         tvdb_to_tmdb=0,
         detail_exc=None,
+        tmdb_to_tvdb=TVDB_ID,
     ):
         """把 servarr 路由的配置/TMDB/队列函数换成内存实现。
 
         save_config 真正写回 store（否则追加/删除逻辑测不到）；
-        tmdb_config_error 非空模拟「TMDB 未配置」；tvdb_to_tmdb 模拟 find 结果。
+        tmdb_config_error 非空模拟「TMDB 未配置」；tvdb_to_tmdb 模拟 find 结果；
+        tmdb_to_tvdb 模拟 /tv/{id}/external_ids 的 tvdbId（0 = 查不到）。
         """
         store = dict(BASE_CFG)
         store.update(cfg or {})
@@ -143,6 +153,7 @@ class ServarrApiTestBase(unittest.TestCase):
                 mock.patch.object(servarr_routes, "validate_tmdb_runtime_config", return_value=tmdb_config_error), \
                 mock.patch.object(servarr_routes, "get_tmdb_media_detail", side_effect=fake_detail), \
                 mock.patch.object(servarr_routes, "find_tmdb_id_by_tvdb_id", return_value=tvdb_to_tmdb), \
+                mock.patch.object(servarr_routes, "find_tvdb_id_by_tmdb_id", return_value=tmdb_to_tvdb), \
                 mock.patch.object(servarr_routes, "prune_subscription_state_for_missing_tasks") as prune_mock:
             yield _Patched(store=store, save=save_mock, queue=queue_mock, push=push_mock, prune=prune_mock)
 
@@ -221,6 +232,17 @@ class ServarrStaticEndpointsTest(ServarrApiTestBase):
         data = resp.json()
         self.assertEqual(len(data), 1)
         self.assertEqual(data[0]["id"], 1)
+
+    def test_queue_is_empty_but_well_formed(self):
+        """Seerr 每分钟拉一次 /queue；缺端点会一直刷 Unable to get queue。"""
+        with self._patched():
+            resp = self.client.get("/api/v3/queue?includeEpisode=true", headers=HEADERS)
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["records"], [])
+        self.assertEqual(data["totalRecords"], 0)
+        for key in ("page", "pageSize", "sortKey", "sortDirection"):
+            self.assertIn(key, data)
 
 
 # ------------------------------------------------------------------ 电影点播
@@ -302,6 +324,31 @@ class ServarrMovieApiTest(ServarrApiTestBase):
         self.assertEqual(resp.json()["id"], 603)
         self.assertEqual(ctx.save.call_count, 0)
         self.assertEqual(ctx.queue.call_count, 0)
+
+    def test_movie_payload_always_has_tags_array(self):
+        """Seerr 会 `[...movie.tags, ...options.tags]`，缺字段直接抛 movie.tags is not iterable。"""
+        cfg = {"subscription_tasks": [_movie_task()]}
+        with self._patched(cfg):
+            listed = self.client.get("/api/v3/movie?tmdbId=603", headers=HEADERS).json()
+            added = self.client.post("/api/v3/movie", json={"tmdbId": 603}, headers=HEADERS).json()
+        for payload in (listed[0], added):
+            self.assertIsInstance(payload["tags"], list)
+
+    def test_put_movie_reenables_disabled_task(self):
+        """库里已有但 monitored=false 时 Seerr 会 PUT 回来；必须回写 enabled，否则死循环判失败。"""
+        task = _movie_task()
+        task["enabled"] = False
+        cfg = {"subscription_tasks": [task]}
+        with self._patched(cfg) as ctx:
+            resp = self.client.put(
+                "/api/v3/movie",
+                json={"tmdbId": 603, "monitored": True, "tags": []},
+                headers=HEADERS,
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["monitored"])
+        self.assertEqual(ctx.tasks()[0]["enabled"], True)
+        self.assertEqual(ctx.save.call_count, 1)
 
     def test_add_movie_without_tmdb_id_returns_400(self):
         with self._patched():
@@ -388,12 +435,13 @@ class ServarrSeriesApiTest(ServarrApiTestBase):
         self.assertEqual(body["folderName"], "绝命毒师 (2008)")
         tasks = ctx.tasks()
         self.assertEqual(len(tasks), 1)
-        self.assertEqual(tasks[0]["name"], "绝命毒师 (2008)")
+        # FAKE_TV_DETAIL 在 TMDB 有 2 季 → 按「该剧有几季」判定，单季点播也带季号
+        self.assertEqual(tasks[0]["name"], "绝命毒师 (2008) S01")
         self.assertEqual(tasks[0]["season"], 1)
         self.assertEqual(tasks[0]["total_episodes"], 22)
         # 剧集落点 = 电视剧目录 / 剧名 (年份)，Season NN 由导入侧再拼
         self.assertEqual(tasks[0]["savepath"], "媒体库/网盘电视剧/绝命毒师 (2008)")
-        ctx.queue.assert_called_once_with("绝命毒师 (2008)", "servarr")
+        ctx.queue.assert_called_once_with("绝命毒师 (2008) S01", "servarr")
 
     def test_add_series_multi_season_creates_one_task_per_season(self):
         with self._patched() as ctx:
@@ -475,7 +523,7 @@ class ServarrSeriesApiTest(ServarrApiTestBase):
         tasks = ctx.tasks()
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0]["season"], 2)
-        self.assertEqual(tasks[0]["name"], "绝命毒师 (2008)")
+        self.assertEqual(tasks[0]["name"], "绝命毒师 (2008) S02")
 
     def test_add_series_without_seasons_falls_back_to_tmdb_seasons(self):
         with self._patched() as ctx:
@@ -501,7 +549,7 @@ class ServarrSeriesApiTest(ServarrApiTestBase):
         self.assertIn("未配置电视剧点播保存目录", resp.json()["detail"])
 
     def test_add_series_name_collision_gets_tmdb_suffix(self):
-        cfg = {"subscription_tasks": [_movie_task(tmdb_id=999, name="绝命毒师 (2008)")]}
+        cfg = {"subscription_tasks": [_movie_task(tmdb_id=999, name="绝命毒师 (2008) S01")]}
         with self._patched(cfg) as ctx:
             resp = self.client.post(
                 "/api/v3/series",
@@ -510,7 +558,61 @@ class ServarrSeriesApiTest(ServarrApiTestBase):
             )
         self.assertEqual(resp.status_code, 200)
         new_task = ctx.tasks()[-1]
-        self.assertEqual(new_task["name"], f"绝命毒师 (2008) tmdb{TV_TMDB_ID}")
+        self.assertEqual(new_task["name"], f"绝命毒师 (2008) S01 tmdb{TV_TMDB_ID}")
+
+    def test_add_series_single_season_show_keeps_plain_name(self):
+        """全剧只有 1 季 → 名字不带季号（与手动建订阅的写法一致）。"""
+        with self._patched(tv_detail=FAKE_TV_SINGLE_SEASON_DETAIL) as ctx:
+            resp = self.client.post(
+                "/api/v3/series",
+                json={"tmdbId": TV_TMDB_ID, "seasons": [{"seasonNumber": 1, "monitored": True}]},
+                headers=HEADERS,
+            )
+        self.assertEqual(resp.status_code, 200)
+        tasks = ctx.tasks()
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["name"], "绝命毒师 (2008)")
+        ctx.queue.assert_called_once_with("绝命毒师 (2008)", "servarr")
+
+    def test_add_series_season_suffix_uses_season_map_over_total_seasons(self):
+        """季集映射有 2 季、total_seasons 只有 1 → 仍按多季处理带季号。"""
+        detail = {**FAKE_TV_SINGLE_SEASON_DETAIL, "season_episode_map": {"1": 22, "2": 22}}
+        with self._patched(tv_detail=detail) as ctx:
+            resp = self.client.post(
+                "/api/v3/series",
+                json={"tmdbId": TV_TMDB_ID, "seasons": [{"seasonNumber": 2, "monitored": True}]},
+                headers=HEADERS,
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(ctx.tasks()[0]["name"], "绝命毒师 (2008) S02")
+
+    def test_add_series_ignores_specials_when_judging_season_suffix(self):
+        """单正季 + 特别季（total_seasons=2，映射只有 1 季）→ 不当作多季剧，名字不带季号。"""
+        detail = {**FAKE_TV_SINGLE_SEASON_DETAIL, "total_seasons": 2}
+        with self._patched(tv_detail=detail) as ctx:
+            resp = self.client.post(
+                "/api/v3/series",
+                json={"tmdbId": TV_TMDB_ID, "seasons": [{"seasonNumber": 1, "monitored": True}]},
+                headers=HEADERS,
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(ctx.tasks()[0]["name"], "绝命毒师 (2008)")
+
+    def test_series_has_multiple_seasons_helper(self):
+        self.assertTrue(
+            servarr_routes._servarr_series_has_multiple_seasons({"tmdb_season_episode_map": {"1": 8, "2": 8}})
+        )
+        self.assertFalse(
+            servarr_routes._servarr_series_has_multiple_seasons(
+                {"tmdb_total_seasons": 1, "tmdb_season_episode_map": {}}
+            )
+        )
+        # 映射为空时退回总季数
+        self.assertTrue(
+            servarr_routes._servarr_series_has_multiple_seasons(
+                {"tmdb_total_seasons": 3, "tmdb_season_episode_map": {}}
+            )
+        )
 
     def test_add_series_unresolvable_tvdb_id_returns_400(self):
         with self._patched(tvdb_to_tmdb=0):
@@ -567,6 +669,36 @@ class ServarrSeriesApiTest(ServarrApiTestBase):
             resp = self.client.get("/api/v3/series", params={"tvdbId": TVDB_ID}, headers=HEADERS)
             self.assertEqual(resp.json(), [])
 
+    def test_series_list_fills_tvdb_id_for_seerr_scan(self):
+        """回归：列表里 tvdbId 为空时，Seerr 的 Sonarr 扫描会调 /find/undefined → 404。"""
+        cfg = {"subscription_tasks": [_tv_task(season=1), _tv_task(season=2)]}
+        with self._patched(cfg, tmdb_to_tvdb=TVDB_ID):
+            body = self.client.get("/api/v3/series", headers=HEADERS).json()
+        self.assertEqual(len(body), 1)
+        self.assertEqual(body[0]["tvdbId"], TVDB_ID)
+        self.assertEqual(body[0]["tmdbId"], TV_TMDB_ID)
+
+    def test_series_list_tvdb_lookup_failure_leaves_null(self):
+        """反查不到 tvdbId 时保持 null，不拿 tmdbId 冒充（两套编号空间不同）。"""
+        cfg = {"subscription_tasks": [_tv_task()]}
+        with self._patched(cfg, tmdb_to_tvdb=0):
+            body = self.client.get("/api/v3/series", headers=HEADERS).json()
+        self.assertEqual(len(body), 1)
+        self.assertIsNone(body[0]["tvdbId"])
+
+    def test_series_detail_fills_tvdb_id(self):
+        cfg = {"subscription_tasks": [_tv_task(season=1), _tv_task(season=2)]}
+        with self._patched(cfg, tmdb_to_tvdb=TVDB_ID):
+            body = self.client.get(f"/api/v3/series/{TV_TMDB_ID}", headers=HEADERS).json()
+        self.assertEqual(body["tvdbId"], TVDB_ID)
+
+    def test_series_lookup_by_tmdb_term_fills_tvdb_id(self):
+        with self._patched(tmdb_to_tvdb=TVDB_ID):
+            body = self.client.get(
+                "/api/v3/series/lookup", params={"term": f"tmdb:{TV_TMDB_ID}"}, headers=HEADERS
+            ).json()
+        self.assertEqual(body[0]["tvdbId"], TVDB_ID)
+
     def test_series_detail_found_and_not_found(self):
         cfg = {"subscription_tasks": [_tv_task(season=1), _tv_task(season=2)]}
         with self._patched(cfg):
@@ -614,8 +746,8 @@ class ServarrDeleteApiTest(ServarrApiTestBase):
         self.assertEqual(resp.json()["id"], TV_TMDB_ID)
         tasks = ctx.tasks()
         self.assertEqual(len(tasks), 1)
-        self.assertEqual(tasks[0]["name"], "绝命毒师 (2008)")
-        ctx.queue.assert_called_once_with("绝命毒师 (2008)", "servarr")
+        self.assertEqual(tasks[0]["name"], "绝命毒师 (2008) S01")
+        ctx.queue.assert_called_once_with("绝命毒师 (2008) S01", "servarr")
 
     def test_delete_movie_only_matches_exact_tmdb_id(self):
         """回归：曾用「名字里包含这个数字」兜底，删 id=2 会把名字带 2 的电影一起删。"""
