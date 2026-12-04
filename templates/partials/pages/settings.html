@@ -285,6 +285,16 @@
                                     <span class="text-xs text-slate-500">接收人 UserID（多个用 | 分隔）</span>
                                     <input id="notify_wecom_app_touser" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm mt-1" placeholder="zhangsan|lisi">
                                 </label>
+                                <label class="block">
+                                    <span class="text-xs text-slate-500 inline-flex items-center gap-2">
+                                        企业微信 API 反向代理地址（可选）
+                                        <button type="button" class="info-dot" onclick="showHelp('企业微信要求调用应用接口的服务器出口 IP 在「企业可信 IP」列表里。出口 IP 不固定（家用宽带）时，可以在一台固定 IP 的服务器上用 nginx 把 https://qyapi.weixin.qq.com 反代出来，然后把反代地址填这里，程序会用它替换官方域名。只填到域名/路径前缀即可，/cgi-bin 由程序自己拼。')">i</button>
+                                    </span>
+                                    <input id="notify_wecom_app_api_base" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm mt-1" placeholder="留空 = 直连官方，例如 https://qyapi.example.com">
+                                </label>
+                                <div class="text-[11px] text-slate-500 leading-5">
+                                    留空时直接访问 qyapi.weixin.qq.com；报 errcode=60020 说明出口 IP 被企业可信 IP 拦了，要么在后台加白名单，要么在这里填反代地址。
+                                </div>
                             </div>
                             <div class="flex flex-wrap items-center gap-3">
                                 <button id="notify-test-btn" type="button" onclick="testNotifyPush()" class="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold">发送测试消息</button>
@@ -362,29 +372,28 @@
                         </div>
                     </div>
                 </section>
-                <section id="settings-group-library" class="group-card settings-section-card" data-settings-section="library" data-settings-step="4" data-settings-title="播放与点播" data-settings-nav-label="播放与点播">
+                <section id="settings-group-strm" class="group-card settings-section-card" data-settings-section="strm" data-settings-step="4" data-settings-title="STRM 设置" data-settings-nav-label="STRM 设置">
                     <div class="settings-section-header">
-                        <button type="button" class="settings-section-head" aria-expanded="false" aria-controls="settings-body-library">
+                        <button type="button" class="settings-section-head" aria-expanded="false" aria-controls="settings-body-strm">
                             <span class="settings-section-step" aria-hidden="true">4</span>
                             <span class="settings-section-heading">
-                                <span class="settings-section-title">播放与点播</span>
-                                <span class="settings-section-summary" data-settings-summary="library"></span>
+                                <span class="settings-section-title">STRM 设置</span>
+                                <span class="settings-section-summary" data-settings-summary="strm"></span>
                             </span>
                             <span class="settings-section-chevron" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
                             </span>
                         </button>
                     </div>
-                    <div id="settings-body-library" class="space-y-4 settings-section-body" hidden>
+                    <div id="settings-body-strm" class="space-y-4 settings-section-body" hidden>
                         <div id="settings-strm-core" class="settings-subgroup space-y-4" data-settings-subgroup="strm" data-settings-anchor="播放地址与扫描">
-                            <div class="settings-subgroup-title">播放地址与扫描参数</div>
+                            <div class="settings-subgroup-title inline-flex items-center gap-2">播放地址与扫描参数<button type="button" class="info-dot" onclick="showStrmHelp()" aria-label="STRM 设置说明">i</button></div>
                             <label id="strm-proxy-base-url-wrap" class="block">
                                 <span class="text-xs text-slate-500 inline-flex items-center gap-2">
                                     STRM 对外访问地址 (必填)
-                                    <button type="button" class="info-dot" onclick="showHelp('填写媒体服务器能访问到本容器的地址，例如 http://192.168.1.20:18080。系统会生成 http://.../strm/proxy?path=... 的 302 播放链接。')">i</button>
+                                    <button type="button" class="info-dot" onclick="showHelp('填媒体服务器（极影视 / Emby / Jellyfin）能访问到本容器的地址，例如 http://192.168.1.20:18080。生成的是 http://该地址/strm/proxy?path=... 的 302 链接：播放器读 .strm 时先问面板，面板解析 115 下载地址后再 302 给播放器跟随。填 localhost 或 127.0.0.1 会让媒体服务器打不开。')">i</button>
                                 </span>
                                 <input id="strm_proxy_base_url" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm mt-1 outline-none focus:border-sky-500 transition-colors" placeholder="例如 http://192.168.1.20:18080">
-                                <div class="text-[11px] text-slate-500 mt-2 leading-5">说明：容器会先解析 115 下载链接，再返回 302 给播放器跟随播放。</div>
                             </label>
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
                                 <label class="block">
@@ -411,52 +420,71 @@
                             </div>
                             <label class="block">
                                 <div class="flex justify-between items-center mb-1">
-                                    <span class="text-xs text-slate-500">扫描后缀名 (逗号分隔)</span>
+                                    <span class="text-xs text-slate-500 inline-flex items-center gap-2">
+                                        扫描后缀名 (逗号分隔)
+                                        <button type="button" class="info-dot" onclick="showHelp('生成 STRM 时只认这些后缀。不在列表里的文件会被跳过（也会影响批量任务统计到的跳过数）。只填视频后缀即可，不要把图片或字幕加进来。')">i</button>
+                                    </span>
                                     <button onclick="resetExtensions()" class="text-[10px] text-sky-400 hover:text-sky-300 transition-colors font-bold uppercase tracking-tighter">一键恢复默认</button>
                                 </div>
                                 <input id="extensions" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm mt-1 outline-none focus:border-sky-500 transition-colors">
                             </label>
                         </div>
+                    </div>
+                </section>
+                <section id="settings-group-seerr" class="group-card settings-section-card" data-settings-section="seerr" data-settings-step="5" data-settings-title="Seerr 与极影视" data-settings-nav-label="Seerr 与极影视">
+                    <div class="settings-section-header">
+                        <button type="button" class="settings-section-head" aria-expanded="false" aria-controls="settings-body-seerr">
+                            <span class="settings-section-step" aria-hidden="true">5</span>
+                            <span class="settings-section-heading">
+                                <span class="settings-section-title">Seerr 与极影视</span>
+                                <span class="settings-section-summary" data-settings-summary="seerr"></span>
+                            </span>
+                            <span class="settings-section-chevron" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                            </span>
+                        </button>
+                    </div>
+                    <div id="settings-body-seerr" class="space-y-4 settings-section-body" hidden>
                         <div id="settings-seerr" class="settings-subgroup space-y-4" data-settings-subgroup="seerr" data-settings-anchor="Seerr 点播">
-                            <div class="settings-subgroup-title">Seerr 点播对接（家人在点播门户点一下就会自动建订阅任务）</div>
+                            <div class="settings-subgroup-title inline-flex items-center gap-2">Seerr 点播对接<button type="button" class="info-dot" onclick="showSeerrHelp()" aria-label="Seerr 点播说明">i</button></div>
                             <label class="block">
                                 <span class="text-xs text-slate-500 inline-flex items-center gap-2">
                                     点播接口 API Key（Seerr / Jellyseerr / Overseerr 用）
-                                    <button type="button" class="info-dot" onclick="showHelp('用途：让 Seerr 等点播门户把 115 Media Hub 当成 Radarr / Sonarr 服务器。家人在 Seerr 点播后，这里会自动创建对应的订阅任务并立即开始找资源。留空则关闭点播接口。')">i</button>
+                                    <button type="button" class="info-dot" onclick="showSeerrHelp()">i</button>
                                 </span>
                                 <input id="servarr_api_key" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm mt-1" placeholder="建议 32 位随机字符串">
                                 <div class="mt-2 flex items-center gap-2 flex-wrap">
                                     <button type="button" onclick="generateServarrApiKey()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">随机生成密钥</button>
-                                    <span class="text-[11px] text-slate-500">生成后请点击“保存全部配置”。</span>
+                                    <span class="text-[11px] text-slate-500">生成后点顶部「保存全部配置」生效</span>
                                 </div>
                             </label>
                             <div class="block">
-                                <span class="text-xs text-slate-500">电影点播保存目录（115 网盘相对路径）</span>
+                                <span class="text-xs text-slate-500 inline-flex items-center gap-2">
+                                    电影保存目录（115 网盘相对路径）
+                                    <button type="button" class="info-dot" onclick="showHelp('Seerr 点播与推荐页订阅的电影共用这个目录，自动建「片名 (年份) [tmdbid-编号]」子目录落盘。留空则回退到旧版默认保存目录。')">i</button>
+                                </span>
                                 <div class="mt-1 flex flex-col sm:flex-row gap-2">
                                     <input id="servarr_movie_savepath" class="w-full sm:flex-1 bg-slate-900 border-slate-700 rounded-xl p-3 text-sm" placeholder="例如：媒体库/网盘电影">
                                     <button type="button" onclick="pickServarrSavepath('movie')" class="px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold whitespace-nowrap">选择目录</button>
                                 </div>
-                                <div class="mt-1 text-[11px] text-slate-500">Seerr 电影点播自动建「片名 (年份)」子目录并落盘于此。留空则回退到旧版默认保存目录。</div>
                             </div>
                             <div class="block">
-                                <span class="text-xs text-slate-500">电视剧点播保存目录（115 网盘相对路径）</span>
+                                <span class="text-xs text-slate-500 inline-flex items-center gap-2">
+                                    电视剧保存目录（115 网盘相对路径）
+                                    <button type="button" class="info-dot" onclick="showHelp('Seerr 点播与推荐页订阅的剧集共用这个目录，自动建「剧名 (年份) [tmdbid-编号]/Season NN」子目录落盘。留空则回退到旧版默认保存目录。')">i</button>
+                                </span>
                                 <div class="mt-1 flex flex-col sm:flex-row gap-2">
                                     <input id="servarr_tv_savepath" class="w-full sm:flex-1 bg-slate-900 border-slate-700 rounded-xl p-3 text-sm" placeholder="例如：媒体库/网盘电视剧">
                                     <button type="button" onclick="pickServarrSavepath('tv')" class="px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-bold whitespace-nowrap">选择目录</button>
                                 </div>
-                                <div class="mt-1 text-[11px] text-slate-500">Seerr 剧集点播自动建「剧名 (年份)/Season NN」子目录并落盘于此。留空则回退到旧版默认保存目录。</div>
-                            </div>
-                            <div class="text-xs text-slate-500 leading-6">
-                                对接方法：在 Seerr（Jellyseerr / Overseerr）的「设置 → Radarr / Sonarr」里各添加一条服务器，地址填 <code>http://面板地址</code>，API Key 填上面生成的同一个密钥；Radarr 对应电影点播，Sonarr 对应剧集点播，保存后 Seerr 会显示连接成功。
-                                <br>家人在 Seerr 提交点播后，本面板「影视订阅」页会出现对应任务并自动搜索资源，找到后自动转存、入库、生成 STRM，与手动订阅完全同链路；只有在 Seerr 里勾选「从 Sonarr / Radarr 中删除」时才会同时删掉这里的订阅任务，只删点播请求不会删。
                             </div>
                         </div>
-                        <div id="settings-emby-bridge" class="settings-subgroup space-y-4" data-settings-subgroup="emby-bridge" data-settings-anchor="Emby 兼容桥">
-                            <div class="settings-subgroup-title">Emby 兼容桥（让 Seerr 直接读极影视的媒体库索引判重）</div>
+                        <div id="settings-emby-bridge" class="settings-subgroup space-y-4" data-settings-subgroup="emby-bridge" data-settings-anchor="极影视接入">
+                            <div class="settings-subgroup-title inline-flex items-center gap-2">极影视接入<button type="button" class="info-dot" onclick="showJysBridgeHelp()" aria-label="极影视接入说明">i</button></div>
                             <label class="flex items-center gap-3 cursor-pointer">
                                 <input id="emby_bridge_enabled" type="checkbox" class="toggle-checkbox">
-                                <span class="text-sm text-slate-300">启用 Emby 兼容桥</span>
-                                <button type="button" class="info-dot" onclick="showHelp('用途：让 Seerr 把极影视（极空间的媒体库服务）当成一台 Emby 服务器，直接读它已建好的媒体库索引来判重（库里已有什么片），避免重复点播。无需再额外部署一套 Jellyfin 去重复扫描。只读不写、不代理播放。')">i</button>
+                                <span class="text-sm text-slate-300">启用极影视接入</span>
+                                <button type="button" class="info-dot" onclick="showJysBridgeHelp()">i</button>
                             </label>
                             <div class="block">
                                 <span class="text-xs text-slate-500">极影视地址（Emby 兼容层，通常是极空间内网 8021 端口）</span>
@@ -475,26 +503,37 @@
                             <div class="block">
                                 <div class="flex flex-col sm:flex-row sm:items-center gap-2">
                                     <button id="emby-bridge-test-btn" type="button" onclick="testEmbyBridgeConnection()" class="px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-sm font-bold whitespace-nowrap">测试连通性</button>
-                                    <span class="text-[11px] text-slate-500">用当前表单里的地址和账号登录一次极影视、读一次媒体库列表；只读不写，不影响已保存的配置。密码留空时用已保存的那份。</span>
+                                    <span class="text-[11px] text-slate-500">只读不写，不影响已保存的配置</span>
                                 </div>
                                 <div id="emby-bridge-test-status" class="mt-2 hidden"></div>
                             </div>
+                            <div class="block">
+                                <span class="text-xs text-slate-500 inline-flex items-center gap-2">
+                                    库存索引自动刷新间隔（小时）
+                                    <button type="button" class="info-dot" onclick="showHelp('面板每隔这么多小时重新拉一次极影视全库，用于推荐页「已有」判重。填 1–720 的整数，默认 24（每天一次）。每次刷新会把全库拉两遍（条目 + 季），不建议填很小的值；刚存完片想马上看到角标，直接点下面的「立即刷新库存索引」。改完保存后，最多一分钟生效。')">i</button>
+                                </span>
+                                <input id="jys_inventory_refresh_hours" type="number" min="1" max="720" step="1" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm mt-1" value="24">
+                                <div class="mt-1 text-[11px] text-slate-500">1–720 小时，默认 24（每天一次）</div>
+                            </div>
+                            <div class="block">
+                                <div class="flex flex-col sm:flex-row sm:items-center gap-2">
+                                    <button id="jys-inventory-refresh-btn" type="button" onclick="refreshJysInventory()" class="px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-sm font-bold whitespace-nowrap">立即刷新库存索引</button>
+                                    <span class="text-[11px] text-slate-500">首次必须点一次，之后按上面的间隔自动刷新</span>
+                                </div>
+                                <div id="jys-inventory-status" class="mt-2 hidden"></div>
+                            </div>
                             <label class="flex items-center gap-3 cursor-pointer">
                                 <input id="emby_bridge_allow_public" type="checkbox" class="toggle-checkbox">
-                                <span class="text-sm text-slate-300">允许非内网来源访问</span>
-                                <button type="button" class="info-dot" onclick="showHelp('安全开关。桥等于把极影视的媒体库能力暴露给 Seerr，默认只放行内网来源（同一局域网）。除非你的 Seerr 从公网访问，否则不要打开。')">i</button>
+                                <span class="text-sm text-slate-300">允许非内网来源访问（仅影响 Seerr 的 Emby 桥）</span>
+                                <button type="button" class="info-dot" onclick="showHelp('安全开关。Emby 桥等于把极影视的媒体库能力暴露给 Seerr，默认只放行内网来源（同一局域网）。除非你的 Seerr 从公网访问，否则不要打开。推荐页的库存判重不受此开关影响。')">i</button>
                             </label>
-                            <div class="text-xs text-slate-500 leading-6">
-                                对接方法：在 Seerr（Jellyseerr）的「设置 → 媒体服务器」里添加一台 <code>Emby</code> 服务器，地址填本面板地址、URL Base 填 <code>emby-bridge</code>，账号密码填上面极影视的媒体库账号。同步完成后，库里已有的影片会显示「可获得」而不是「可请求」。
-                                <br>桥只负责「判重」，下载/补源仍走上面的 Radarr / Sonarr 点播对接，两者互不干扰；关掉上面的总开关后桥立即失效，不影响其它功能。
-                            </div>
                         </div>
                     </div>
                 </section>
-                <section id="settings-group-sources" class="group-card settings-section-card" data-settings-section="sources" data-settings-step="5" data-settings-title="资源来源与订阅" data-settings-nav-label="来源与订阅">
+                <section id="settings-group-sources" class="group-card settings-section-card" data-settings-section="sources" data-settings-step="6" data-settings-title="资源来源与订阅" data-settings-nav-label="来源与订阅">
                     <div class="settings-section-header">
                         <button type="button" class="settings-section-head" aria-expanded="false" aria-controls="settings-body-sources">
-                            <span class="settings-section-step" aria-hidden="true">5</span>
+                            <span class="settings-section-step" aria-hidden="true">6</span>
                             <span class="settings-section-heading">
                                 <span class="settings-section-title">资源来源与订阅</span>
                                 <span class="settings-section-summary" data-settings-summary="sources"></span>
@@ -630,10 +669,10 @@
                         </div>
                     </div>
                 </section>
-                <section id="settings-group-metadata" class="group-card settings-section-card" data-settings-section="metadata" data-settings-step="6" data-settings-title="元数据与识别" data-settings-nav-label="元数据识别">
+                <section id="settings-group-metadata" class="group-card settings-section-card" data-settings-section="metadata" data-settings-step="7" data-settings-title="元数据与识别" data-settings-nav-label="元数据识别">
                     <div class="settings-section-header">
                         <button type="button" class="settings-section-head" aria-expanded="false" aria-controls="settings-body-metadata">
-                            <span class="settings-section-step" aria-hidden="true">6</span>
+                            <span class="settings-section-step" aria-hidden="true">7</span>
                             <span class="settings-section-heading">
                                 <span class="settings-section-title">元数据与识别</span>
                                 <span class="settings-section-summary" data-settings-summary="metadata"></span>
@@ -776,10 +815,10 @@
                         </div>
                     </div>
                 </section>
-                <section id="settings-group-system" class="group-card settings-section-card" data-settings-section="system" data-settings-step="7" data-settings-title="系统与存储" data-settings-nav-label="系统与存储">
+                <section id="settings-group-system" class="group-card settings-section-card" data-settings-section="system" data-settings-step="8" data-settings-title="系统与存储" data-settings-nav-label="系统与存储">
                     <div class="settings-section-header">
                         <button type="button" class="settings-section-head" aria-expanded="false" aria-controls="settings-body-system">
-                            <span class="settings-section-step" aria-hidden="true">7</span>
+                            <span class="settings-section-step" aria-hidden="true">8</span>
                             <span class="settings-section-heading">
                                 <span class="settings-section-title">系统与存储</span>
                                 <span class="settings-section-summary" data-settings-summary="system"></span>

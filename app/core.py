@@ -553,6 +553,11 @@ API_115_LIST_CACHE_MAX_ROWS = max(
     200,
     int(os.environ.get("API_115_LIST_CACHE_MAX_ROWS", 2000) or 2000),
 )
+# 极影视库存索引自动刷新间隔（小时）。默认每天一次；上下限同时给设置页做校验，
+# jys_inventory.normalize_refresh_hours 也引用这几个值，避免两处各写一套。
+JYS_INVENTORY_REFRESH_HOURS_DEFAULT = 24
+JYS_INVENTORY_REFRESH_HOURS_MIN = 1
+JYS_INVENTORY_REFRESH_HOURS_MAX = 720
 COOKIE_HEALTH_PROVIDERS: Tuple[str, ...] = ("115", "quark")  # Will be dynamically built after providers load
 
 def get_cookie_health_providers() -> Tuple[str, ...]:
@@ -952,6 +957,7 @@ _SETTINGS_CONFIG_KEY_ORDER_AFTER_AUTH: Tuple[str, ...] = (
     "notify_wecom_app_agent_id",
     "notify_wecom_app_secret",
     "notify_wecom_app_touser",
+    "notify_wecom_app_api_base",
     # 10. 后台安全管理
     "username",
     "password",
@@ -960,11 +966,14 @@ _SETTINGS_CONFIG_KEY_ORDER_AFTER_AUTH: Tuple[str, ...] = (
     "servarr_default_savepath",
     "servarr_movie_savepath",
     "servarr_tv_savepath",
+    # 极影视库存索引自动刷新间隔（小时）
+    "jys_inventory_refresh_hours",
     # 其他页面维护的数据
     "mount_points",
     "monitor_tasks",
     "monitor_run_retention",
     "subscription_tasks",
+    "subscription_run_retention",
 )
 
 
@@ -1019,6 +1028,7 @@ def default_config() -> Dict[str, Any]:
         "servarr_default_savepath": "",
         "servarr_movie_savepath": "",
         "servarr_tv_savepath": "",
+        "jys_inventory_refresh_hours": JYS_INVENTORY_REFRESH_HOURS_DEFAULT,
         "strm_proxy_base_url": "",
         "api_115_rate_limit_seconds": API_115_RATE_LIMIT_SECONDS,
         "api_115_list_cache_ttl_seconds": API_115_LIST_CACHE_TTL_SECONDS,
@@ -1050,6 +1060,7 @@ def default_config() -> Dict[str, Any]:
         "notify_wecom_app_agent_id": "",
         "notify_wecom_app_secret": "",
         "notify_wecom_app_touser": "",
+        "notify_wecom_app_api_base": "",
         "tg_channel_threads": TG_CHANNEL_THREADS_DEFAULT,
         "tg_channel_sync_limit": TG_CHANNEL_SYNC_LIMIT_DEFAULT,
         "tmdb_enabled": False,
@@ -1085,6 +1096,9 @@ def default_config() -> Dict[str, Any]:
         "monitor_tasks": [],
         "monitor_run_retention": {"mode": "longterm", "days": 30},
         "subscription_tasks": [],
+        # 订阅运行记录保留策略：默认沿用旧行为（30 天自动清理）；
+        # mode=longterm 时不再按天清理，只能手动清空。
+        "subscription_run_retention": {"mode": "days", "days": 30},
         "resource_sources": [],
         "resource_quick_links": [],
         "resource_favorite_dirs": {"115": [], "quark": []},
@@ -2000,15 +2014,18 @@ def resolve_subscription_tv_total_episodes(task: Dict[str, Any], state_total: in
             state_total_value = 0
 
     if (not multi_season_mode) and season_total > 0:
-        if configured_total <= 0:
-            return season_total
-        # 单季模式下，若任务总集数被历史流程写成“全剧总集数”，应回落到当前季集数。
-        if tmdb_total > 0:
-            if configured_total == tmdb_total and season_total != tmdb_total:
-                return season_total
-            if configured_total > season_total and configured_total <= tmdb_total:
-                return season_total
-        return configured_total
+        # 单季任务以 TMDB 的季集数为基准，配置值 / 历史记录只能把上限抬高、不能压低。
+        # 资源包常写着「更新到第 13 集」，早期版本把它当总集数写死，之后 TMDB 即使
+        # 记着 14 集也压不过 13 → 判定已完结、目录扫描还把真实存在的 E14 当异常丢掉。
+        candidates = [season_total]
+        for value in (configured_total, state_total_value):
+            if value <= 0:
+                continue
+            if tmdb_total > 0 and value == tmdb_total:
+                # 「全剧总集数」被写进单季任务，属历史脏值，不参与取大。
+                continue
+            candidates.append(value)
+        return max(candidates)
 
     if configured_total > 0:
         return configured_total
@@ -2082,29 +2099,148 @@ def convert_subscription_absolute_to_season_episode(task: Dict[str, Any], absolu
         remaining -= season_total
 
 
-def build_subscription_movie_savepath(task: Dict[str, Any], base_savepath: str) -> str:
-    """电影订阅在目标网盘里的落点：``<savepath>/片名 年份``。
+# 媒体文件夹名里的 TMDB 标记：`[tmdbid-123]`（整理链路已经在用的写法，Jellyfin / Emby 认）。
+SUBSCRIPTION_MEDIA_FOLDER_TMDB_SUFFIX_RE = re.compile(r"\[\s*tmdb(?:id)?[-\s]*\d+\s*\]", re.IGNORECASE)
 
-    导入（转存后移动文件）和跨盘补源都必须用这一个函数，别各写一遍——两处
-    各拼一次字符串，格式迟早会分叉，用户就会看到同一部电影躺在两个目录里。
-    """
-    normalized_base = normalize_relative_path(base_savepath)
+# 落点布局（任务上的 media_folder_layout 字段）：
+#   ""（缺省）= legacy：电影 ``<savepath>/片名 年份``；剧集把 ``Season NN`` 直接建在 savepath 下
+#   "folder" = 新版：电影 ``<savepath>/片名 (年份) [tmdbid-x]``；剧集先建剧目录再放 Season
+# 老任务没有这个字段，一律按 legacy 走 —— 升级不改变已在用的目录结构，新布局只给新建任务。
+SUBSCRIPTION_MEDIA_LAYOUT_LEGACY = ""
+SUBSCRIPTION_MEDIA_LAYOUT_FOLDER = "folder"
+
+
+def normalize_subscription_media_layout(value: Any) -> str:
+    token = str(value or "").strip().lower()
+    if token in ("folder", "media_folder", "v2"):
+        return SUBSCRIPTION_MEDIA_LAYOUT_FOLDER
+    return SUBSCRIPTION_MEDIA_LAYOUT_LEGACY
+
+
+def subscription_uses_media_folder_layout(task: Dict[str, Any]) -> bool:
+    """这个订阅任务是否用「每部影视一个文件夹 + 带年份括号与 TMDB ID」的新落点。"""
+    payload = task if isinstance(task, dict) else {}
+    return normalize_subscription_media_layout(payload.get("media_folder_layout")) == SUBSCRIPTION_MEDIA_LAYOUT_FOLDER
+
+
+def build_legacy_subscription_movie_folder_name(task: Dict[str, Any]) -> str:
+    """旧版电影目录名 ``片名 年份``（老任务专用，别给新任务用）。"""
     payload = task if isinstance(task, dict) else {}
     title = str(payload.get("title", "") or "").strip()
     year = str(payload.get("year", "") or "").strip()
-    folder_name = sanitize_115_folder_name(
+    return sanitize_115_folder_name(
         f"{title} {year}".strip() or "未命名电影",
         fallback="未命名电影",
     )
+
+
+def subscription_media_folder_match_key(value: Any) -> str:
+    """媒体文件夹名比对键：去掉 ``[tmdbid-…]``、括号、空白与结尾年份后小写。
+
+    用来判断「所选目录是不是这部影视自己的文件夹」——``仙逆`` / ``仙逆 (2023)`` /
+    ``仙逆(2023) [tmdbid-1]`` 三种写法视为同一部，避免再套一层同名目录。
+    """
+    text = SUBSCRIPTION_MEDIA_FOLDER_TMDB_SUFFIX_RE.sub(" ", str(value or ""))
+    text = re.sub(r"[\s\(\)（）\[\]【】]+", "", text).lower()
+    # 结尾年份剥掉后再比；片名本身是「1917」这种纯年份时前缀为空，保留原值。
+    without_year = re.sub(r"^(.*?)(?:19|20)\d{2}$", r"\1", text)
+    return without_year or text
+
+
+def build_subscription_media_folder_name(task: Dict[str, Any], fallback: str = "未命名影视") -> str:
+    """影视文件夹名：``片名 (年份) [tmdbid-123]``（没绑 TMDB 就只有 ``片名 (年份)``）。"""
+    payload = task if isinstance(task, dict) else {}
+    title = str(payload.get("title", "") or "").strip()
+    year = normalize_tmdb_year(payload.get("year", "")) or normalize_tmdb_year(payload.get("tmdb_year", ""))
+    name = f"{title} ({year})" if (title and year) else title
+    try:
+        tmdb_id = max(0, int(payload.get("tmdb_id", 0) or 0))
+    except (TypeError, ValueError):
+        tmdb_id = 0
+    if tmdb_id > 0:
+        name = f"{name} [tmdbid-{tmdb_id}]"
+    return sanitize_115_folder_name(name, fallback=fallback)
+
+
+def subscription_savepath_is_media_folder(task: Dict[str, Any], savepath: str) -> bool:
+    """所选目录的最后一段是不是这部影视自己的文件夹（是就别再嵌套一层）。"""
+    normalized = normalize_relative_path(savepath)
+    if not normalized:
+        return False
+    parts = [part for part in normalized.split("/") if part]
+    if not parts:
+        return False
+    payload = task if isinstance(task, dict) else {}
+    title_key = subscription_media_folder_match_key(payload.get("title", ""))
+    if not title_key:
+        return False
+    return subscription_media_folder_match_key(parts[-1]) == title_key
+
+
+def build_subscription_movie_savepath(task: Dict[str, Any], base_savepath: str) -> str:
+    """电影订阅在目标网盘里的落点。
+
+    新任务（``media_folder_layout = folder``）：``<savepath>/片名 (年份) [tmdbid-x]``；
+    老任务沿用旧写法 ``<savepath>/片名 年份``，避免升级后跟已经建好的目录分叉。
+
+    导入（转存后移动文件）和跨盘补源都必须用这一个函数，别各写一遍——两处
+    各拼一次字符串，格式迟早会分叉，用户就会看到同一部电影躺在两个目录里。
+    所选目录本身就是这部片的文件夹时不再嵌套（旧版本会套出两层同名目录）。
+    """
+    normalized_base = normalize_relative_path(base_savepath)
+    payload = task if isinstance(task, dict) else {}
+    if not subscription_uses_media_folder_layout(payload):
+        return join_relative_path(normalized_base, build_legacy_subscription_movie_folder_name(payload))
+    if subscription_savepath_is_media_folder(payload, normalized_base):
+        return normalized_base
+    folder_name = build_subscription_media_folder_name(payload, fallback="未命名电影")
     return join_relative_path(normalized_base, folder_name)
 
 
+def resolve_subscription_tv_media_savepath(task: Dict[str, Any], base_savepath: str) -> str:
+    """剧集落点的「剧目录」：所选目录不是这部剧自己的文件夹时，新建 ``剧名 (年份) [tmdbid-x]``。
+
+    媒体库按「一部剧一个文件夹」识别，Season NN 必须落在剧目录下。旧版本直接把
+    ``Season NN`` 建在所选目录里，从推荐页 / 默认保存位置建的任务会把多部剧混进
+    同一个 ``Season 01``；所选目录已经是剧目录（``仙逆`` / ``仙逆 (2023)`` /
+    带 ``[tmdbid-…]``）时不再嵌套。
+
+    老任务（``media_folder_layout`` 缺省）不做这层推断，直接返回原 savepath ——
+    它们的文件已经躺在 ``<savepath>/Season NN``，改落点会让扫描找不到已下载的集。
+    """
+    normalized_base = resolve_subscription_tv_base_savepath(task, base_savepath)
+    if not normalized_base:
+        return ""
+    payload = task if isinstance(task, dict) else {}
+    if str(payload.get("media_type", "movie") or "movie").strip().lower() != "tv":
+        return normalized_base
+    if not subscription_uses_media_folder_layout(payload):
+        return normalized_base
+    if subscription_savepath_is_media_folder(payload, normalized_base):
+        return normalized_base
+    return join_relative_path(
+        normalized_base,
+        build_subscription_media_folder_name(payload, fallback="未命名剧集"),
+    )
+
+
 def build_subscription_tv_savepath(task: Dict[str, Any], base_savepath: str, season: int = 0, episode: int = 0) -> str:
-    # 订阅缓存路径不再自动追加季文件夹（Season XX），统一保存到基础目录。
-    # 季/集信息由转存后的 SxxExx 标准重命名承载；同时保证「保存路径」与
-    # 「已缓存集数扫描路径」（resolve_subscription_tv_scan_savepath）完全一致，
-    # 避免扫描/保存目录错位导致重复缓存。
-    return resolve_subscription_tv_base_savepath(task, base_savepath)
+    normalized_base = resolve_subscription_tv_media_savepath(task, base_savepath)
+    if not normalized_base:
+        return ""
+    if str((task or {}).get("media_type", "movie") or "movie").strip().lower() != "tv":
+        return normalized_base
+
+    resolved_season = max(0, int(season or 0))
+    resolved_episode = max(0, int(episode or 0))
+    if resolved_season <= 0 and resolved_episode > 0 and is_subscription_multi_season_mode(task):
+        mapped_season, _ = convert_subscription_absolute_to_season_episode(task, resolved_episode)
+        resolved_season = mapped_season
+    if resolved_season <= 0:
+        resolved_season = max(1, int((task or {}).get("season", 1) or 1))
+
+    season_folder = f"Season {resolved_season:02d}"
+    return join_relative_path(normalized_base, season_folder)
 
 
 def is_subscription_season_folder_name(value: Any) -> bool:
@@ -2139,15 +2275,22 @@ def resolve_subscription_tv_base_savepath(task: Dict[str, Any], base_savepath: s
 
 
 def resolve_subscription_tv_scan_savepath(task: Dict[str, Any], base_savepath: str) -> str:
+    """扫描 / 建目录用的剧集根目录（剧目录，不含 Season 层）。
+
+    老任务保持旧行为：多季模式剥掉 ``Season NN`` 一层，单季模式直接用 savepath
+    （它们的 Season 目录就建在 savepath 下）。新任务指向新建的剧目录。
+    """
     normalized_base = normalize_relative_path(base_savepath)
     if not normalized_base:
         return ""
     payload = task if isinstance(task, dict) else {}
     if str(payload.get("media_type", "movie") or "movie").strip().lower() != "tv":
         return normalized_base
-    # 与 build_subscription_tv_savepath 保持一致：扫描路径 == 保存路径（基础目录），
-    # 单季/多季模式统一，确保缓存前的已有集数比对准确。
-    return resolve_subscription_tv_base_savepath(payload, normalized_base) or normalized_base
+    if not subscription_uses_media_folder_layout(payload):
+        if is_subscription_multi_season_mode(payload):
+            return resolve_subscription_tv_base_savepath(payload, normalized_base) or normalized_base
+        return normalized_base
+    return resolve_subscription_tv_media_savepath(payload, normalized_base) or normalized_base
 
 
 def is_subscription_anime_compatible_task(task: Dict[str, Any]) -> bool:
@@ -2588,6 +2731,7 @@ def normalize_subscription_task(task: Dict[str, Any]) -> Dict[str, Any]:
         "name": name,
         "provider": provider,
         "media_type": media_type,
+        "media_folder_layout": normalize_subscription_media_layout(task.get("media_folder_layout")),
         "organize_on_import": organize_on_import,
         "organize_options": organize_options,
         "title": title,
@@ -3166,6 +3310,8 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         merged["notify_wecom_app_secret"] = ""
     if "notify_wecom_app_touser" not in merged:
         merged["notify_wecom_app_touser"] = ""
+    if "notify_wecom_app_api_base" not in merged:
+        merged["notify_wecom_app_api_base"] = ""
     if "tg_channel_threads" not in merged:
         merged["tg_channel_threads"] = TG_CHANNEL_THREADS_DEFAULT
     if "tg_channel_sync_limit" not in merged:
@@ -3184,6 +3330,19 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         merged["tmdb_region"] = "CN"
     if "tmdb_cache_ttl_hours" not in merged:
         merged["tmdb_cache_ttl_hours"] = 24
+    # 极影视库存索引刷新间隔：老配置没有这个键，按默认 24 小时补上；越界值夹回范围内。
+    raw_jys_refresh = merged.get(
+        "jys_inventory_refresh_hours", JYS_INVENTORY_REFRESH_HOURS_DEFAULT
+    )
+    if raw_jys_refresh is None or (isinstance(raw_jys_refresh, str) and not raw_jys_refresh.strip()):
+        raw_jys_refresh = JYS_INVENTORY_REFRESH_HOURS_DEFAULT
+    try:
+        jys_refresh_hours = int(float(raw_jys_refresh))
+    except (TypeError, ValueError):
+        jys_refresh_hours = JYS_INVENTORY_REFRESH_HOURS_DEFAULT
+    merged["jys_inventory_refresh_hours"] = max(
+        JYS_INVENTORY_REFRESH_HOURS_MIN, min(JYS_INVENTORY_REFRESH_HOURS_MAX, jys_refresh_hours)
+    )
     if "ai_match_enabled" not in merged:
         merged["ai_match_enabled"] = False
     if "ai_match_base_url" not in merged:
@@ -3233,6 +3392,16 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         days = 30
     merged["monitor_run_retention"] = {"mode": "days" if mode == "days" else "longterm", "days": days}
+    # 订阅运行记录保留：缺省按「保留最近 30 天」处理，和旧版本每次运行后清理的效果一致。
+    sub_retention = merged.get("subscription_run_retention")
+    if not isinstance(sub_retention, dict):
+        sub_retention = {}
+    sub_mode = str(sub_retention.get("mode", "days") or "days").strip().lower()
+    try:
+        sub_days = max(1, min(3650, int(sub_retention.get("days", 30) or 30)))
+    except (TypeError, ValueError):
+        sub_days = 30
+    merged["subscription_run_retention"] = {"mode": "longterm" if sub_mode == "longterm" else "days", "days": sub_days}
     if "subscription_tasks" not in merged or not isinstance(merged["subscription_tasks"], list):
         merged["subscription_tasks"] = []
     if "resource_sources" not in merged or not isinstance(merged["resource_sources"], list):
@@ -7470,6 +7639,27 @@ async def write_subscription_log(text: str, level: str = "info", compact: Option
     }
     _append_status_log_entry(subscription_status["logs"], ui_log_entry)
     schedule_ui_state_push()
+    # 运行记录：同一次执行的日志行按 run_id 收成一条运行 + 事件流。
+    # 页面查历史走这两张表，文本日志只作为兜底；写失败不打断订阅主流程。
+    run_id = str(context.get("run_id", "") or "").strip()
+    if run_id:
+        try:
+            from .services.subscription_runs import record_log_line
+
+            await asyncio.to_thread(
+                record_log_line,
+                run_id=run_id,
+                text=str(text or ""),
+                level=resolved_level,
+                event=event,
+                stage=stage,
+                reason_code=reason_code,
+                title=display_text,
+                context=dict(context),
+                created_at=datetime.now().isoformat(timespec="seconds"),
+            )
+        except Exception:
+            pass
     try:
         await asyncio.to_thread(append_log_file, SUBSCRIPTION_LOG_PATH, line)
         await asyncio.to_thread(append_log_file, SUBSCRIPTION_EVENT_LOG_PATH, safe_json_dumps(event_payload))
@@ -7727,6 +7917,7 @@ from .providers.tmdb import (
     parse_tmdb_http_error,
     prune_tmdb_cache,
     search_tmdb_media,
+    search_tmdb_keywords,
     tmdb_request_json,
 )
 from .providers.pan115 import (

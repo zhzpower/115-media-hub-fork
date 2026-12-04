@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ..core import normalize_relative_path, parse_int
-from ..services import quick_import
+from ..services import duplicate_scan, quick_import
 from ..services.scraper import (
     build_scraper_batch_plan,
     build_scraper_providers_payload,
@@ -15,11 +15,13 @@ from ..services.scraper import (
     copy_scraper_entries,
     create_scraper_folder,
     create_scraper_job_from_plan,
+    create_scraper_share,
     delete_scraper_entries,
     get_scraper_batch_preferences,
     get_scraper_jobs_state,
     identify_scraper_batch_items,
     identify_scraper_media,
+    inspect_scraper_share_media,
     list_scraper_entries,
     move_scraper_entries,
     rename_scraper_entry,
@@ -43,6 +45,73 @@ def _error_response(exc: Exception, status_code: int = 400) -> JSONResponse:
 async def get_scraper_providers_endpoint() -> Dict[str, Any]:
     try:
         return await asyncio.to_thread(build_scraper_providers_payload)
+    except Exception as exc:
+        return _error_response(exc)
+
+
+@router.post("/scraper/duplicates/scan")
+async def scan_duplicate_media_endpoint(request: Request) -> Dict[str, Any]:
+    """查重扫描：只读，不产生任何写操作。
+
+    ``targets`` 支持多选（每项 ``{"cid": "..."}`` 或 cid 字符串），不传就按单个 ``cid`` 扫。
+    """
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    payload = data if isinstance(data, dict) else {}
+    provider = str(payload.get("provider", "115") or "115").strip() or "115"
+    cid = str(payload.get("cid", "0") or "0").strip() or "0"
+    raw_targets = payload.get("targets")
+    targets = raw_targets if isinstance(raw_targets, list) else None
+    options = {
+        "max_depth": payload.get("max_depth"),
+        "max_dirs": payload.get("max_dirs"),
+        "max_entries": payload.get("max_entries"),
+    }
+    try:
+        return await asyncio.to_thread(
+            duplicate_scan.scan_duplicate_media, provider, cid, options, targets
+        )
+    except Exception as exc:
+        return _error_response(exc)
+
+
+@router.post("/scraper/duplicates/plan")
+async def plan_duplicate_deletion_endpoint(request: Request) -> Dict[str, Any]:
+    """把勾选结果变成删除清单：服务端重新校验「每组至少留一份 / 只删视频」。"""
+    data = await request.json()
+    payload = data if isinstance(data, dict) else {}
+    provider = str(payload.get("provider", "115") or "115").strip() or "115"
+    groups = payload.get("groups") if isinstance(payload.get("groups"), list) else []
+    delete_ids = payload.get("delete_ids") if isinstance(payload.get("delete_ids"), list) else []
+    try:
+        return await asyncio.to_thread(duplicate_scan.plan_duplicate_deletion, provider, groups, delete_ids)
+    except Exception as exc:
+        return _error_response(exc)
+
+
+@router.post("/scraper/duplicates/delete")
+async def delete_duplicate_files_endpoint(request: Request) -> Dict[str, Any]:
+    """执行查重清理。
+
+    不信任前端传来的清单：这里拿 groups + delete_ids 再 plan 一次，通过校验才删。
+    走的是文件管理同一个删除通道（115 进回收站），不另开一条删除路径。
+    """
+    data = await request.json()
+    payload = data if isinstance(data, dict) else {}
+    provider = str(payload.get("provider", "115") or "115").strip() or "115"
+    groups = payload.get("groups") if isinstance(payload.get("groups"), list) else []
+    delete_ids = payload.get("delete_ids") if isinstance(payload.get("delete_ids"), list) else []
+    request_id = str(payload.get("request_id", "") or "").strip()
+    try:
+        plan = await asyncio.to_thread(
+            duplicate_scan.plan_duplicate_deletion, provider, groups, delete_ids
+        )
+        result = await asyncio.to_thread(
+            duplicate_scan.delete_duplicate_files, provider, plan.get("items", []), request_id
+        )
+        return {"ok": True, "planned": plan, **result}
     except Exception as exc:
         return _error_response(exc)
 
@@ -254,6 +323,50 @@ async def delete_scraper_entries_endpoint(provider: str, request: Request) -> Di
             parent_id = str(resolved_entry.get("parent_id", "") or "").strip()
     try:
         return await asyncio.to_thread(delete_scraper_entries, provider, entry_ids, parent_id, entries, request_id)
+    except Exception as exc:
+        return _error_response(exc)
+
+
+@router.post("/scraper/{provider}/share")
+async def create_scraper_share_endpoint(provider: str, request: Request) -> Dict[str, Any]:
+    """把勾选的文件 / 文件夹打包成一个分享链接（只读，不改动源文件）。"""
+    data = await request.json()
+    payload = data if isinstance(data, dict) else {}
+    entry_ids = payload.get("entry_ids")
+    if not isinstance(entry_ids, list) or not entry_ids:
+        path = str(payload.get("path", "") or "").strip()
+        if not path:
+            return JSONResponse(status_code=400, content={"ok": False, "msg": "请选择要分享的条目"})
+        try:
+            resolved_entry = await asyncio.to_thread(resolve_scraper_path_entry, provider, path)
+        except Exception as exc:
+            return JSONResponse(status_code=400, content={"ok": False, "msg": str(exc)})
+        if not resolved_entry:
+            return JSONResponse(status_code=400, content={"ok": False, "msg": f"未找到文件/目录: {path}"})
+        entry_ids = [str(resolved_entry.get("id", "") or "").strip()]
+    try:
+        return await asyncio.to_thread(
+            create_scraper_share,
+            provider,
+            entry_ids,
+            expire_days=parse_int(payload.get("expire_days"), default=7),
+            code_mode=str(payload.get("code_mode", "") or "").strip(),
+            custom_code=str(payload.get("custom_code", "") or "").strip(),
+        )
+    except Exception as exc:
+        return _error_response(exc)
+
+
+@router.post("/scraper/{provider}/share/inspect")
+async def inspect_scraper_share_media_endpoint(provider: str, request: Request) -> Dict[str, Any]:
+    """分享弹窗打开「影视信息」时调用：猜片名 / 年份 / 类型并实扫集数（只读，不改文件）。"""
+    data = await request.json()
+    payload = data if isinstance(data, dict) else {}
+    entries = payload.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return JSONResponse(status_code=400, content={"ok": False, "msg": "请选择要分享的条目"})
+    try:
+        return await asyncio.to_thread(inspect_scraper_share_media, provider, entries)
     except Exception as exc:
         return _error_response(exc)
 

@@ -22,6 +22,10 @@ from .services.resource import (
 )
 from .services.sign115 import refresh_sign115_status, run_sign115_job
 from .services.subscription import queue_subscription_job
+from .services.subscription_runs import (
+    cleanup_runs as cleanup_subscription_runs,
+    normalize_retention as normalize_subscription_run_retention,
+)
 from .services.scraper import requeue_scraper_jobs_on_startup
 from .services.cross_copy_jobs import (
     requeue_cross_copy_jobs_on_startup,
@@ -49,6 +53,7 @@ from .services.subscription_cross_copy_organize import (
 from .services.subscription_cross_copy_progress import (
     cross_copy_progress_watcher,
 )
+from .services.jys_inventory import jys_inventory_watcher
 
 
 MEMORY_HOUSEKEEPING_INTERVAL_SECONDS = max(
@@ -73,6 +78,30 @@ async def _run_inbox_cron_import(task_name: str = "") -> None:
         notify_quick_import("cron", task_name=task_name)
     except Exception:
         logging.exception("接收夹定时整理失败")
+
+
+def _subscription_finished_should_stop(task: dict, task_name: str) -> bool:
+    """TMDB 说完结时，是否真的可以停掉自动查询。
+
+    TMDB 的 status 偶尔会提前标成 Ended（或季集数记着 14、资源只出到 13），
+    直接停掉会让最后一集永远补不上。这里只在「本盘确实还差集」时放行继续查：
+    读一次状态库，已知集数 > 0 且小于 TMDB 记录的总集数 → 不停。
+    读不到状态（新任务）或已经追平 → 按 TMDB 的结论停。
+    """
+    try:
+        if str((task or {}).get("media_type", "movie") or "movie").strip().lower() != "tv":
+            return True
+        state = load_subscription_task_state(task_name, "tv")
+        known_total = resolve_subscription_tv_total_episodes(
+            task,
+            state_total=max(0, int(state.get("total_episodes", 0) or 0)),
+        )
+        last_episode = max(0, int(state.get("last_episode", 0) or 0))
+    except Exception:
+        return True
+    if known_total <= 0 or last_episode <= 0:
+        return True
+    return last_episode >= known_total
 
 
 def prune_runtime_memory_caches() -> Dict[str, Any]:
@@ -236,12 +265,28 @@ async def startup() -> None:
                 schedule_ui_state_push(0)
             await asyncio.sleep(5)
 
+    last_subscription_run_cleanup_day = ""
+
     async def subscription_scheduler() -> None:
+        nonlocal last_subscription_run_cleanup_day
         await asyncio.sleep(5)
         while True:
             now_dt = datetime.now()
             now_ts = now_dt.timestamp()
             cfg = get_config()
+            # 运行记录保留策略：mode=days 时每天清一次过期记录；longterm 什么都不删。
+            retention = normalize_subscription_run_retention(cfg.get("subscription_run_retention"))
+            cleanup_day = now_dt.date().isoformat()
+            if retention.get("mode") == "days" and cleanup_day != last_subscription_run_cleanup_day:
+                try:
+                    await asyncio.to_thread(
+                        cleanup_subscription_runs,
+                        scope="expired",
+                        days=max(1, int(retention.get("days", 30) or 30)),
+                    )
+                except Exception:
+                    logging.exception("Failed to clean expired subscription runs")
+                last_subscription_run_cleanup_day = cleanup_day
             prev_next_runs = dict(subscription_next_run)
             tasks = [normalize_subscription_task(task or {}) for task in cfg.get("subscription_tasks", []) or []]
             active_names = {task.get("name", "") for task in tasks if task.get("name")}
@@ -262,7 +307,9 @@ async def startup() -> None:
                     continue
 
                 # 已完结只认 TMDB 的明确标记（集数追平不算）：停止自动查询，手动运行仍可用。
-                if is_subscription_task_finished(task):
+                # 例外：TMDB 标记完结但本盘还差集（TMDB 集数落后 / 资源晚出），继续按间隔
+                # 查询，否则最后一集会永远补不上（2026-11-25 用户实测 14 集只到 13 集）。
+                if is_subscription_task_finished(task) and _subscription_finished_should_stop(task, name):
                     subscription_next_run.pop(name, None)
                     subscription_cooldown_until.pop(name, None)
                     continue
@@ -397,6 +444,7 @@ async def startup() -> None:
     asyncio.create_task(cross_copy_organize_watcher())
     asyncio.create_task(cross_copy_progress_watcher())
     asyncio.create_task(cross_copy_temp_cleanup_watcher())
+    asyncio.create_task(jys_inventory_watcher())
     asyncio.create_task(subscription_scheduler())
     asyncio.create_task(sign115_scheduler())
     asyncio.create_task(memory_housekeeper())

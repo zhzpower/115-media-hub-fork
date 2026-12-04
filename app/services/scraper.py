@@ -1,5 +1,6 @@
 import os
 import re
+import secrets
 import unicodedata
 import uuid
 import logging
@@ -524,6 +525,7 @@ def _build_scraper_operations(provider: str) -> Dict[str, bool]:
     move_supported = bool(p and p.supports_move)
     copy_supported = bool(p and p.supports_copy)
     delete_supported = bool(p and p.supports_delete)
+    share_supported = bool(p and p.supports_share_create)
     scrape_supported = bool(browse_supported and rename_supported and move_supported)
     return {
         "browse": browse_supported,
@@ -532,8 +534,22 @@ def _build_scraper_operations(provider: str) -> Dict[str, bool]:
         "copy": copy_supported,
         "move": move_supported,
         "delete": delete_supported,
+        "share": share_supported,
         "scrape": scrape_supported,
         "rollback": scrape_supported,
+    }
+
+
+def _build_share_options(provider: str) -> Dict[str, Any]:
+    """把网盘支持的分享档位交给前端，避免前端硬编码各家枚举。"""
+    p = get_provider_or_none(normalize_scraper_provider(provider))
+    if not p or not getattr(p, "supports_share_create", False):
+        return {"expire_days": [], "code_length": 0, "custom_code": False, "allow_no_code": False}
+    return {
+        "expire_days": [int(day) for day in getattr(p, "share_expire_days", [])],
+        "code_length": int(getattr(p, "share_code_length", 4) or 4),
+        "custom_code": bool(getattr(p, "share_custom_code", False)),
+        "allow_no_code": bool(getattr(p, "share_allow_no_code", False)),
     }
 
 
@@ -552,6 +568,7 @@ def build_scraper_providers_payload(cfg: Optional[Dict[str, Any]] = None) -> Dic
                 "label": p.label,
                 "configured": bool(p.is_configured(active_cfg)),
                 "operations": _build_scraper_operations(provider),
+                "share_options": _build_share_options(provider),
             }
         )
     return {"ok": True, "providers": providers}
@@ -1370,6 +1387,267 @@ def delete_scraper_entries(
     return {"ok": True, "provider": normalized, "result": result, "monitor_sync": monitor_sync}
 
 
+SCRAPER_SHARE_MAX_ENTRIES = 100
+# 提取码字符集：去掉 0/O/1/I/l 这类易混字符，避免对方输错。
+_SCRAPER_SHARE_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def normalize_share_code_mode(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if text in ("custom", "manual", "fixed"):
+        return "custom"
+    if text in ("none", "off", "no", "public"):
+        return "none"
+    return "random"
+
+
+def generate_share_code(length: int = 4) -> str:
+    size = max(3, min(8, int(length or 4)))
+    return "".join(secrets.choice(_SCRAPER_SHARE_CODE_ALPHABET) for _ in range(size))
+
+
+def create_scraper_share(
+    provider: str,
+    entry_ids: List[str],
+    *,
+    expire_days: int = 7,
+    code_mode: str = "random",
+    custom_code: str = "",
+) -> Dict[str, Any]:
+    """把勾选的条目打包成一个分享链接。
+
+    只读操作：不改文件、不删源，也不产生监控 / STRM 同步事件。
+    ``code_mode``：``random`` 后端生成随机提取码；``custom`` 用用户指定码；
+    ``none`` 不要提取码（仅当网盘支持，115 不支持）。
+    """
+    normalized = normalize_scraper_provider(provider)
+    if not normalized:
+        raise RuntimeError("网盘类型无效")
+    p = get_provider_or_none(normalized)
+    if not p:
+        raise RuntimeError("网盘类型无效")
+    if not getattr(p, "supports_share_create", False):
+        provider_label = get_scraper_provider_label(normalized)
+        raise RuntimeError(f"{provider_label} 暂不支持创建分享")
+    cookie = _require_provider_cookie(normalized)
+    ids = [str(item or "").strip() for item in (entry_ids or []) if str(item or "").strip()]
+    if not ids:
+        raise RuntimeError("请选择要分享的文件")
+    if len(ids) > SCRAPER_SHARE_MAX_ENTRIES:
+        raise RuntimeError(f"一次最多分享 {SCRAPER_SHARE_MAX_ENTRIES} 个条目")
+    options = _build_share_options(normalized)
+    allowed_days = options.get("expire_days") or []
+    try:
+        days = int(expire_days)
+    except Exception as exc:
+        raise RuntimeError("分享有效期无效") from exc
+    if allowed_days and days not in allowed_days:
+        raise RuntimeError(f"{get_scraper_provider_label(normalized)} 的分享有效期不支持 {days} 天")
+    mode = normalize_share_code_mode(code_mode)
+    code_length = int(options.get("code_length") or 4)
+    if mode == "custom":
+        if not options.get("custom_code"):
+            raise RuntimeError(f"{get_scraper_provider_label(normalized)} 不支持自定义提取码")
+        receive_code = str(custom_code or "").strip().upper()
+        if len(receive_code) != code_length or not receive_code.isalnum():
+            raise RuntimeError(f"提取码需要 {code_length} 位字母或数字")
+    elif mode == "none":
+        if not options.get("allow_no_code"):
+            raise RuntimeError(f"{get_scraper_provider_label(normalized)} 的分享必须带提取码")
+        receive_code = ""
+    else:
+        receive_code = generate_share_code(code_length)
+    result = p.create_share(cookie, ids, expire_days=days, receive_code=receive_code)
+    payload = result if isinstance(result, dict) else {}
+    return {
+        "ok": True,
+        "provider": normalized,
+        "share_url": str(payload.get("share_url", "") or "").strip(),
+        "receive_code": str(payload.get("receive_code", "") or "").strip().upper(),
+        "expires_at": int(payload.get("expires_at") or 0),
+        "expire_days": days,
+        "entry_count": len(ids),
+    }
+
+
+# === 分享前的影视信息嗅探（只读） ===
+# 网盘不允许自定义分享标题（115 的 updateshare 拒绝 share_title，夸克创建时的 title 被忽略），
+# 所以「带影视信息」只能体现在弹窗展示和复制文案里，这里只负责猜片名 / 年份 / 类型 / 集数。
+SCRAPER_SHARE_SCAN_MAX_DIRS = 40
+SCRAPER_SHARE_SCAN_MAX_FILES = 3000
+SCRAPER_SHARE_SCAN_MAX_DEPTH = 2
+_SCRAPER_SHARE_SEASON_RE = re.compile(r"(?:season\s*0*(\d{1,2})|第\s*(\d{1,2})\s*季)", re.IGNORECASE)
+_SCRAPER_SHARE_VIDEO_SUFFIXES = {
+    ".mp4", ".mkv", ".avi", ".ts", ".m2ts", ".mov", ".wmv",
+    ".flv", ".rmvb", ".webm", ".mpg", ".mpeg", ".iso", ".strm",
+}
+
+
+def _scraper_share_season_number(value: str) -> int:
+    matched = _SCRAPER_SHARE_SEASON_RE.search(str(value or ""))
+    if not matched:
+        return 0
+    for group in matched.groups():
+        if group:
+            try:
+                return max(0, int(group))
+            except Exception:
+                return 0
+    return 0
+
+
+def _scraper_share_episode_number(name: str) -> int:
+    """从文件名取集号：SxxEyy / 第N集 / EPxx 优先，认不出来再退回通用数字集号解析。"""
+    text = str(name or "").strip()
+    if not text:
+        return 0
+    stem = _strip_extension(text)
+    for pattern, group in (
+        (RESOURCE_SEASON_EPISODE_REGEX, 2),
+        (RESOURCE_EPISODE_ONLY_REGEX, 1),
+        (RESOURCE_EPISODE_CODE_REGEX, 1),
+    ):
+        matched = pattern.search(stem)
+        if not matched:
+            continue
+        try:
+            return max(0, int(matched.group(group)))
+        except Exception:
+            continue
+    cn_matched = RESOURCE_EPISODE_ONLY_CN_REGEX.search(stem)
+    if cn_matched:
+        value = _scraper_cn_number(cn_matched.group(1))
+        if value > 0:
+            return value
+    try:
+        return max(0, int(_extract_numeric_episode_from_filename(text) or 0))
+    except Exception:
+        return 0
+
+
+def _scan_scraper_share_episodes(provider: str, entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """按实际文件数集数：文件夹最多扫 2 层（剧目录 → Season NN → 文件），有上限防御。"""
+    p = get_provider_or_none(normalize_scraper_provider(provider))
+    if not p:
+        return {"episodes": [], "video_count": 0, "seasons": [], "truncated": False, "scanned_dirs": 0}
+    cookie = _require_provider_cookie(provider)
+    episodes: Set[int] = set()
+    seasons: Set[int] = set()
+    video_count = 0
+    scanned_dirs = 0
+    dirs_left = SCRAPER_SHARE_SCAN_MAX_DIRS
+    files_left = SCRAPER_SHARE_SCAN_MAX_FILES
+    truncated = False
+    queue: List[Tuple[str, int]] = []
+
+    for entry in entries:
+        item = entry if isinstance(entry, dict) else {}
+        entry_id = str(item.get("id", "") or "").strip()
+        if not entry_id:
+            continue
+        name = str(item.get("path") or item.get("name") or "").strip()
+        if not item.get("is_dir"):
+            if os.path.splitext(name)[1].lower() in _SCRAPER_SHARE_VIDEO_SUFFIXES:
+                video_count += 1
+                episode = _scraper_share_episode_number(name)
+                if episode > 0:
+                    episodes.add(episode)
+            continue
+        season = _scraper_share_season_number(name)
+        if season:
+            seasons.add(season)
+        queue.append((entry_id, 1))
+
+    while queue:
+        cid, depth = queue.pop(0)
+        if dirs_left <= 0:
+            truncated = True
+            break
+        dirs_left -= 1
+        scanned_dirs += 1
+        try:
+            items = p.list_entries(cookie, cid)
+        except Exception:
+            truncated = True
+            continue
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if item.get("is_dir"):
+                season = _scraper_share_season_number(name)
+                if season:
+                    seasons.add(season)
+                child_id = str(item.get("id", "") or "").strip()
+                if child_id and depth < SCRAPER_SHARE_SCAN_MAX_DEPTH and dirs_left > 0:
+                    queue.append((child_id, depth + 1))
+                continue
+            if os.path.splitext(name)[1].lower() not in _SCRAPER_SHARE_VIDEO_SUFFIXES:
+                continue
+            if files_left <= 0:
+                truncated = True
+                break
+            files_left -= 1
+            video_count += 1
+            episode = _scraper_share_episode_number(name)
+            if episode > 0:
+                episodes.add(episode)
+
+    ordered = sorted(episodes)
+    missing: List[int] = []
+    if ordered:
+        present = set(ordered)
+        missing = [number for number in range(1, ordered[-1] + 1) if number not in present][:20]
+    return {
+        "episodes": ordered,
+        "missing": missing,
+        "seasons": sorted(seasons),
+        "video_count": video_count,
+        "scanned_dirs": scanned_dirs,
+        "truncated": truncated,
+    }
+
+
+def inspect_scraper_share_media(provider: str, entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """分享弹窗打开「影视信息」时的嗅探：猜片名 / 年份 / 类型 + 实扫集数（只读，不改任何文件）。"""
+    normalized = normalize_scraper_provider(provider)
+    if not normalized:
+        raise RuntimeError("网盘类型无效")
+    picked = [item for item in (entries or []) if isinstance(item, dict)]
+    if not picked:
+        raise RuntimeError("请选择要分享的条目")
+    guessed = identify_scraper_media({"provider": normalized, "entries": picked})
+    names = [str(item.get("path") or item.get("name") or "").strip() for item in picked]
+    tmdb_marker = ""
+    for name in names:
+        tmdb_marker = _scraper_folder_tmdb_marker(name)
+        if tmdb_marker:
+            break
+    scan = _scan_scraper_share_episodes(normalized, picked)
+    # 光看目录名很难判类型（「光阴之外 (2025)」不带 SxxEyy），所以以实扫结果为准：
+    # 有季目录、或数出 ≥2 个集号，就当电视剧。
+    is_tv = (
+        str(guessed.get("media_type", "")) == "tv"
+        or bool(scan.get("seasons"))
+        or len(scan.get("episodes") or []) >= 2
+    )
+    return {
+        "ok": True,
+        "provider": normalized,
+        "query": str(guessed.get("query") or "").strip(),
+        "year": str(guessed.get("year") or "").strip(),
+        "media_type": "tv" if is_tv else "movie",
+        "tmdb_id": parse_int(tmdb_marker, default=0),
+        "episode_count": len(scan.get("episodes") or []),
+        "episodes": scan.get("episodes") or [],
+        "missing": scan.get("missing") or [],
+        "seasons": scan.get("seasons") or [],
+        "video_count": int(scan.get("video_count") or 0),
+        "truncated": bool(scan.get("truncated")),
+        "entry_count": len(picked),
+    }
+
+
 def _strip_extension(name: str) -> str:
     text = str(name or "").strip()
     stem, ext = os.path.splitext(text)
@@ -1455,7 +1733,10 @@ SCRAPER_CN_AD_PROMO_PHRASES = (
     "官方网站", "官方网址", "官网", "请访问", "访问网站", "更多剧集", "更多电影",
     "更多资源", "更多精彩", "免费下载", "在线观看",
     # 站点引流整句：真实案例是文件名/文件夹名整段只有这句推广话术，没有任何片名。
-    "更多无水印高品质资源请访问", "无水印高品质资源", "高品质资源",
+    # 2026-11-26 补 “更多高品质资源请访问”：站点把 “无水印” 去掉后，
+    # 只剩 “高品质资源” 命中，残留的 “更多” 让整句判断漏掉（真实案例见下方 `_is_scraper_promotional_only`）。
+    "更多无水印高品质资源请访问", "更多高品质资源请访问",
+    "无水印高品质资源", "高品质资源", "更多高品质资源", "更多优质资源",
     "无水印高清资源", "更多高清资源", "高清资源", "更多无水印",
     "最新域名", "备用域名", "永久域名", "更换域名", "备用网址", "永久网址",
     # 社交引流 / 版权声明式水印：词形明确，不会出现在正常片名里。
@@ -1584,6 +1865,16 @@ _SCRAPER_AD_NAME_DOMAIN_RE = re.compile(
     r"(?i)(?:[a-z0-9][a-z0-9-]*\.)+" + SCRAPER_SITE_TLD_PATTERN + r"\b"
 )
 
+# 推广整句里没被词表吃掉的连接字（“更多高清资源请访问” → 词表只吃到“高清资源”/“请访问”，
+# 剩下一个“更多”）。这些字单独留着不构成片名，判定时一并忽略；
+# 词表是白名单匹配，只有先命中推广词才会走到这里，不会把正常片名里的同字误判。
+_SCRAPER_AD_NAME_FILLER_RE = re.compile(r"更多|请|访问|收藏|本站|获取|免费|下载|观看")
+
+# 广告文件“能不能自动删”的体积门槛（30MB，2026-11-26 定）：
+# 识别广告只看名字；执行删除前再看体积——纯推广话术命名、体积却超过 30MB 的视频
+# 可能是被站点改名的大体积正片，只跳过不删，留给人工确认。
+SCRAPER_AD_VIDEO_MAX_BYTES = 30 * 1024 * 1024
+
 
 def _strip_scraper_compound_extensions(value: str) -> str:
     """剥掉叠在名字后面的已知后缀链（`.mkv` / `.mkv.strm` / `.mp4.DOC`），只剥已知后缀。"""
@@ -1615,8 +1906,9 @@ def _is_scraper_promotional_only(value: str) -> bool:
     residue = _SCRAPER_EMBEDDED_AD_URL_RE.sub(" ", residue)
     residue = _SCRAPER_AD_NAME_DOMAIN_RE.sub(" ", residue)
     residue = _SCRAPER_AD_NAME_RESIDUE_RE.sub(" ", residue)
+    residue = _SCRAPER_AD_NAME_FILLER_RE.sub(" ", residue)
     residue = re.sub(r"[^0-9a-zA-Z\u4e00-\u9fff]+", " ", residue)
-    # 允许残留一个连接字（如“最新地址请收藏本站”里的“请”），但片名至少要有 2 个字才算正常名字。
+    # 允许残留一个连接字，但片名至少要有 2 个字才算正常名字。
     return len(_normalize_scraper_keyword_compact(residue)) <= 1
 
 
@@ -1740,6 +2032,11 @@ def _split_scraper_mixed_language_title(title: str, preserve_colon: bool = False
     """把中英混排标题拆成独立候选：中文部分优先，再英文部分。"""
     text = str(title or "").strip()
     if not text:
+        return []
+    # 纯中文标题不存在“中英混排”，不要拆：拆分用“非汉字换空格”重建标题，会把
+    # 冒号等标点变成空格（“工作细胞：细胞大作战”→“工作细胞 细胞大作战”），
+    # 这种分裂查询在 TMDB 搜不到原条目，还会按关键字去重挤掉带标点的正确候选。
+    if not re.search(r"[A-Za-z]", text):
         return []
     latin = re.sub(r"[\u4e00-\u9fff]+", " ", text)
     latin = re.sub(r"^[\d\s._-]+", "", latin)
@@ -3449,6 +3746,8 @@ def build_scraper_rename_plan(
     action_index = 1
     unchanged_count = 0
     ignored_names: List[str] = []
+    # 名字是纯推广话术、体积却很大的视频：不自动删，单独提示人工确认。
+    oversized_ad_names: List[str] = []
     unchanged_rows: List[Dict[str, Any]] = []
     delete_actions: List[Dict[str, Any]] = []
     subtitle_seen: Dict[Tuple[str, str], int] = {}
@@ -3566,8 +3865,18 @@ def build_scraper_rename_plan(
             # 整季包拆集时，广告 / NFO / 图片 / 说明等非视频文件不能原地留下：它们会让源季包
             # 目录永远非空，下一轮被反复识别成“整理失败”。默认“保留”就随季搬进
             # 片名 (年份)/Season NN/（文件名不改）；开启删除广告时仍然只删除广告类文件。
-            if _is_scraper_ad_file(entry_name, file_size) and bool(plan_options.get("delete_ad_files", False)):
+            if _is_scraper_ad_file_deletable(entry_name, file_size) and bool(plan_options.get("delete_ad_files", False)):
                 delete_actions.append(entry)
+                continue
+            if (
+                category == "video"
+                and _is_scraper_ad_file(entry_name, file_size)
+                and not _is_scraper_ad_file_deletable(entry_name, file_size)
+            ):
+                # 推广命名、体积大的视频：既不自动删，也不能搬进 Season 目录污染媒体库，留在原地。
+                # （txt/图片这类小广告照旧随季搬走，不让源目录永远非空。）
+                oversized_ad_names.append(entry_name)
+                ignored_names.append(entry_name)
                 continue
             _, _, pack_folder_title = _build_scraper_media_titles(tmdb, plan_options, "")
             pack_target_path = _canonical_scraper_mount_path(
@@ -3638,7 +3947,10 @@ def build_scraper_rename_plan(
             ignored_names.append(entry_name)
             continue
         if _is_scraper_ad_file(entry_name, file_size):
-            if bool(plan_options.get("delete_ad_files", False)):
+            if not _is_scraper_ad_file_deletable(entry_name, file_size):
+                oversized_ad_names.append(entry_name)
+                ignored_names.append(entry_name)
+            elif bool(plan_options.get("delete_ad_files", False)):
                 delete_actions.append(entry)
             else:
                 ignored_names.append(entry_name)
@@ -3821,6 +4133,12 @@ def build_scraper_rename_plan(
         action_index += 1
     if delete_actions:
         warnings.append(f"将删除 {len(delete_actions)} 个广告文件（进入网盘回收站）")
+    if oversized_ad_names:
+        oversized_preview = "、".join(oversized_ad_names[:3])
+        warnings.append(
+            f"有 {len(oversized_ad_names)} 个推广命名的视频体积较大未自动删除，请人工确认：{oversized_preview}"
+            + (" 等" if len(oversized_ad_names) > 3 else "")
+        )
     if ignored_names:
         ignored_preview = "、".join(ignored_names[:5])
         warnings.append(
@@ -5532,6 +5850,26 @@ def _is_scraper_ad_image(name: str, size: int = 0) -> bool:
     return False
 
 
+def _is_scraper_ad_file_deletable(name: str, size: int = 0) -> bool:
+    """广告文件能否**自动删除**（整理计划标记删除、接收夹清理都走这里）。
+
+    识别只看名字（见 ``_is_scraper_ad_file``）；能不能删还要再卡一道体积：
+    名字是纯推广话术、体积却超过 ``SCRAPER_AD_VIDEO_MAX_BYTES``（30MB）的视频，
+    说明这个文件可能是被站点改名的大体积正片，删了不可逆（虽然有回收站），
+    这种只跳过不删除，留给人工确认。
+
+    反过来，**不能**用“体积小”单独作为广告判据：20MB 的短片、预告、花絮都是正常存在的，
+    名字里带着完整片名的文件按正常资源走（见 test_is_scraper_ad_file_keeps_mixed_names_even_when_small）。
+    """
+    if not _is_scraper_ad_file(name, size):
+        return False
+    if _scraper_file_category(name) != "video":
+        # 广告图 / 说明网页 / txt 这类再大也是垃圾，不受体积限制。
+        return True
+    total = int(size or 0)
+    return total <= 0 or total < SCRAPER_AD_VIDEO_MAX_BYTES
+
+
 def _is_scraper_ad_file(name: str, size: int = 0) -> bool:
     """判断是否广告类文件：广告扩展名（txt/url/html 等）、广告图片、“片名全是推广话术”的伪装视频，
     以及其他扩展名（.doc / .strm 等）里整段只有推广话术的名字。
@@ -5545,6 +5883,8 @@ def _is_scraper_ad_file(name: str, size: int = 0) -> bool:
         return _is_scraper_ad_image(name, size)
     if category == "video":
         # 站点会把广告片伪装成 .mkv/.mp4；文件名去掉推广话术后没有片名残留时按广告处理。
+        # 名字里还留着片名的文件不在这里判广告——不管体积多小都当正常资源
+        # （体积只用来决定“能不能自动删”，见 `_is_scraper_ad_file_deletable`）。
         return _is_scraper_promotional_only(name)
     if category == "other":
         # 非视频扩展名同样会被拿来塞广告：同一份推广话术会配 .mkv / .mp4 / .DOC，
@@ -5991,9 +6331,72 @@ def _batch_item_query_payload(
         seen_queries.add(key)
         unique_candidates.append(candidate)
     query = unique_candidates[0] if unique_candidates else ""
+    # 主查询保留原标题标点（如“工作细胞：细胞大作战”）；再补一条标点转空格的旧式变体兜底，
+    # 因为两条的关键字 key 相同会被上面的去重跳过，这里单独追加。降级命中会按 query_index 扣分，
+    # 只会被当作“建议”，不会被自动采纳。
+    if query:
+        punctuation_variant = re.sub(r"[^\u4e00-\u9fff0-9A-Za-z]+", " ", query)
+        punctuation_variant = re.sub(r"\s+", " ", punctuation_variant).strip(" -_.")
+        if punctuation_variant and punctuation_variant != query:
+            unique_candidates.append(punctuation_variant)
     media_type = "tv" if _looks_like_tv(names) else "movie"
     year = _extract_year_from_names(names)
     return query, media_type, year, unique_candidates
+
+
+# 资源名里的 TMDB 标记写法五花八门：`[tmdbid-721686]`、`[TMDB 721686]`、`tmdb_id=721686`、
+# `【tmdb-id：721686】`、`tmdb.721686` 等。统一按「tmdb + 可选 id/number + 分隔符 + 数字」识别。
+_SCRAPER_TMDB_ID_RE = re.compile(
+    r"tmdb[\s._\-]*(?:id|number)?[\s._:=：#\-]*([0-9]{3,8})",
+    re.IGNORECASE,
+)
+
+
+def _extract_scraper_tmdb_id(text: str) -> int:
+    """从名称里取 TMDB ID，取不到返回 0。"""
+    matched = _SCRAPER_TMDB_ID_RE.search(unicodedata.normalize("NFKC", str(text or "")))
+    if not matched:
+        return 0
+    return max(0, parse_int(matched.group(1), 0))
+
+
+def _batch_item_tmdb_id_hint(entry: Dict[str, Any], files: List[Dict[str, Any]]) -> int:
+    """条目名 / 路径优先，其次文件名的 TMDB ID；用于跳过模糊搜索。"""
+    for raw in (entry.get("name"), entry.get("path")):
+        tmdb_id = _extract_scraper_tmdb_id(str(raw or ""))
+        if tmdb_id:
+            return tmdb_id
+    for item in (files or [])[:40]:
+        tmdb_id = _extract_scraper_tmdb_id(str(item.get("name", "") or ""))
+        if tmdb_id:
+            return tmdb_id
+    return 0
+
+
+def _resolve_batch_tmdb_id_hint(
+    tmdb_id: int,
+    media_type: str,
+    query: str,
+    cfg: Dict[str, Any],
+) -> Dict[str, Any]:
+    """按名字里带的 TMDB ID 直接取详情；类型不可靠时 movie / tv 都试一次。
+
+    ID 是强证据但名字可能被改过（英文名、译名），所以仍用标题打分决定「自动」还是「建议」：
+    标题对得上才自动采纳，对不上只给建议，避免把写错的 ID 直接绑上去。
+    """
+    preferred = media_type if media_type in ("movie", "tv") else ""
+    order = ([preferred] if preferred else []) + [item for item in ("movie", "tv") if item != preferred]
+    for current_type in order:
+        try:
+            detail = get_tmdb_media_detail(tmdb_id, current_type, cfg)
+        except Exception:  # noqa: BLE001 - 取不到详情就退回模糊搜索
+            continue
+        if not isinstance(detail, dict) or not detail:
+            continue
+        aliases = detail.get("aliases") if isinstance(detail.get("aliases"), list) else []
+        matched = _score_tmdb_candidate(query, "", detail, aliases=aliases) if query else 0
+        return {**detail, "score": 100 if matched >= 55 else 60, "tmdb_id_hint": tmdb_id}
+    return {}
 
 
 def _search_batch_tmdb_candidates(
@@ -6077,6 +6480,27 @@ def _identify_scraper_batch_item(
         return {"item_index": item_index, "ok": False, "name": name, "msg": "缺少网盘条目信息"}
     files = item.get("files") if isinstance(item.get("files"), list) else []
     query, media_type, year, query_variants = _batch_item_query_payload(entry, files)
+    # 名字里已经带 TMDB ID 的条目直接按 ID 取详情，不再靠标题模糊搜索（标题里常有冒号、
+    # 副标题、译名差异，搜索容易落空或配错片）。
+    tmdb_hint = _batch_item_tmdb_id_hint(entry, files)
+    if tmdb_hint:
+        hinted = _resolve_batch_tmdb_id_hint(tmdb_hint, media_type, query, cfg)
+        if hinted:
+            hinted_score = max(0, int(hinted.get("score", 0) or 0))
+            adopted = hinted_score >= 80
+            return {
+                "item_index": item_index,
+                "ok": True,
+                "name": name,
+                "query": query,
+                "media_type": str(hinted.get("media_type") or media_type),
+                "year": str(hinted.get("year") or year),
+                "candidates": [hinted],
+                "auto_pick": hinted if adopted else None,
+                "status": "auto" if adopted else "suggest",
+                "confidence": hinted_score,
+                "tmdb_id": tmdb_hint,
+            }
     candidates: List[Dict[str, Any]] = []
     auto_pick: Optional[Dict[str, Any]] = None
     status = "manual"
