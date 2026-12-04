@@ -202,6 +202,13 @@ class OfflineSelectionTest(unittest.TestCase):
         self.assertTrue(runner._is_subscription_offline_junk_file("cover.jpg"))
         self.assertTrue(runner._is_subscription_offline_junk_file("movie.nfo"))
         self.assertFalse(runner._is_subscription_offline_junk_file("测试电影.mkv"))
+        # 站点塞进离线包的假视频（推广话术整句命名）：与文件管理/接收夹共用 scraper 的判定。
+        self.assertTrue(
+            runner._is_subscription_offline_junk_file(
+                "【更多高品质资源请访问】【更多高品质资源请访问】.mkv"
+            )
+        )
+        self.assertTrue(runner._is_subscription_offline_junk_file("更多高清资源请访问.mp4"))
 
 
 class OfflineImportPipelineTest(unittest.IsolatedAsyncioTestCase):
@@ -664,15 +671,36 @@ class SubscriptionOrganizeRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["parent_path"], "电视剧/示例剧")
         self.assertFalse(entry["is_dir"])
 
-    async def test_movie_subscription_is_not_renamed(self):
-        with mock.patch.object(scraper_service, "build_scraper_rename_plan") as plan:
+    async def test_movie_subscription_is_renamed_too(self):
+        # 电影也走「入库后整理」：引擎本来就有 movie 分支（→「片名 (年份).ext」），
+        # 类型限制只存在于组织层的判断里，这里守住"电影不再被跳过"。
+        provider = self._provider(
+            [{"fid": "f2", "name": "示例电影.2024.1080p.mkv", "size": 2000, "is_dir": False}]
+        )
+        captured = {}
+
+        def fake_plan(payload):
+            captured["payload"] = payload
+            return {"actions": [{"ready": True, "issue": "", "entry_id": "f2"}], "ready_count": 1}
+
+        with mock.patch.object(scraper_service, "build_scraper_rename_plan", side_effect=fake_plan) as plan, \
+                mock.patch.object(scraper_service, "create_scraper_job_from_plan", return_value={"job_id": 11}), \
+                mock.patch.object(scraper_service, "submit_scraper_job", return_value=self._Future()), \
+                mock.patch.object(
+                    scraper_service,
+                    "get_scraper_jobs_state",
+                    return_value={"jobs": [{"status": "completed", "succeeded_actions": 1, "failed_actions": 0}]},
+                ):
             organized = await self._organize(
                 self._task(media_type="movie", tmdb_media_type="movie"),
-                self._provider([{"fid": "f1", "name": "示例电影.mkv", "size": 1000, "is_dir": False}]),
-                [{"name": "示例电影.mkv", "size": 1000, "is_dir": False}],
+                provider,
+                [{"name": "示例电影.2024.1080p.mkv", "size": 2000, "is_dir": False}],
             )
-        self.assertFalse(organized)
-        plan.assert_not_called()
+
+        self.assertTrue(organized)
+        plan.assert_called_once()
+        self.assertEqual(captured["payload"]["tmdb"]["tmdb_media_type"], "movie")
+        self.assertEqual(captured["payload"]["entries"][0]["id"], "f2")
 
     async def test_disabled_switch_skips_rename(self):
         with mock.patch.object(scraper_service, "build_scraper_rename_plan") as plan:
@@ -951,3 +979,38 @@ class SubscriptionStartWithLinkRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["link_url"] for item in queued[0][2]], [MAGNET_LINK])
         self.assertEqual(len(response["skipped"]), 1)
         self.assertEqual(response["skipped"][0]["msg"], "请填写 115 分享链接")
+
+
+class CrossCopyGateTest(unittest.TestCase):
+    """手动扫描链接不触发跨盘补源。
+
+    用户贴了链接（磁力离线或异网盘分享）会自己把文件落到本盘；若同时注册跨盘复制，
+    同一集会存两份，现象是「离线已经保存好，跨盘任务还在跑」。
+    """
+
+    def test_manual_link_never_triggers_cross_copy(self):
+        task = build_task(cross_copy_mode="fallback", cross_copy_sources=["quark"])
+        self.assertFalse(runner._subscription_cross_copy_allowed(task, True))
+
+    def test_manual_link_blocks_cross_copy_even_when_mode_missing(self):
+        self.assertFalse(runner._subscription_cross_copy_allowed(build_task(), True))
+
+    def test_auto_run_allows_cross_copy_when_mode_on(self):
+        task = build_task(cross_copy_mode="fallback", cross_copy_sources=["quark"])
+        self.assertTrue(runner._subscription_cross_copy_allowed(task, False))
+
+    def test_auto_run_with_mode_off_does_not_trigger_cross_copy(self):
+        self.assertFalse(runner._subscription_cross_copy_allowed(build_task(cross_copy_mode="off"), False))
+        self.assertFalse(runner._subscription_cross_copy_allowed(build_task(), False))
+
+    def test_both_dispatch_sites_are_gated(self):
+        # 两处派发（无候选早退 / 校准后）都得过这道门，漏一处就还会重复入库。
+        source = (ROOT / "app/services/subscription_task_runner.py").read_text(encoding="utf-8")
+        self.assertIn(
+            "if not ranked_candidates and _subscription_cross_copy_allowed(task, manual_link_enabled):",
+            source,
+        )
+        self.assertIn(
+            "if ranked_candidates and _subscription_cross_copy_allowed(task, manual_link_enabled):",
+            source,
+        )

@@ -46,6 +46,16 @@ class CrossCopyFrontendTest(unittest.TestCase):
         self.assertIn('id="cross-copy-new-btn"', job_modal_html)
         self.assertIn("openCrossCopyModal()", job_modal_html)
 
+    def test_cross_copy_tab_keeps_type_tab_highlight(self):
+        """切到「跨盘复制」后，三个类型标签的高亮要跟上。
+        cross_copy 模块通过 window 上的函数重绘标签，一旦那条链路断了，当前标签就一直是灰的。"""
+        job_modal = JOB_MODAL_JS.read_text(encoding="utf-8")
+        self.assertIn("renderTaskCenterTypeTabs,\n", job_modal)
+        anchor = "if (typeof window.renderCrossCopyJobs === 'function') window.renderCrossCopyJobs();"
+        self.assertIn(anchor, job_modal)
+        before = job_modal[: job_modal.index(anchor)][-400:]
+        self.assertIn("renderTaskCenterTypeTabs();", before)
+
     def test_boot_routes_cross_copy_tab_clicks(self):
         boot = BOOT_JS.read_text(encoding="utf-8")
         self.assertIn("['scraper', 'cross_copy'].includes(rawTab)", boot)
@@ -56,6 +66,8 @@ class CrossCopyFrontendTest(unittest.TestCase):
         self.assertIn("'/cross_copy/capabilities'", ui)
         self.assertIn("'/cross_copy/jobs?limit=100'", ui)
         self.assertIn("`/cross_copy/jobs/${encodeURIComponent(String(jobId))}/cancel`", ui)
+        self.assertIn("`/cross_copy/jobs/${encodeURIComponent(String(jobId))}/pause`", ui)
+        self.assertIn("`/cross_copy/jobs/${encodeURIComponent(String(jobId))}/resume`", ui)
         self.assertIn("`/cross_copy/jobs/${encodeURIComponent(String(jobId))}/retry`", ui)
         self.assertIn("`/cross_copy/jobs/${encodeURIComponent(String(jobId))}/delete`", ui)
         self.assertIn("'/cross_copy/jobs/clear'", ui)
@@ -80,7 +92,7 @@ class CrossCopyFrontendTest(unittest.TestCase):
 
     def test_status_texts_are_plain_language(self):
         ui = UI_JS.read_text(encoding="utf-8")
-        for text in ("排队中", "复制中", "已完成", "失败", "已取消", "秒传命中，未消耗上传流量"):
+        for text in ("排队中", "复制中", "已完成", "失败", "已取消", "已暂停", "秒传命中，未消耗上传流量"):
             self.assertIn(text, ui)
 
     def test_source_pane_keeps_folders_clickable_and_target_only_shows_folders(self):

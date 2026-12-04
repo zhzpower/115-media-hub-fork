@@ -241,6 +241,40 @@
         #monitor-legacy-log-clear:disabled { cursor: not-allowed; opacity: 0.5; }
         .monitor-run-cleanup-danger { border-color: rgba(248, 113, 113, 0.7) !important; background: rgba(127, 29, 29, 0.86) !important; color: #fff1f2 !important; }
         .monitor-run-cleanup-danger:hover { background: #b91c1c !important; }
+        /* 订阅运行记录：复用监控页的运行记录外观，这里只补事件流、阶段条和详情尺寸。 */
+        .subscription-run-modal-shell { width: min(94vw, 60rem); height: min(84dvh, 48rem); max-height: min(84dvh, 48rem); display: flex; flex-direction: column; }
+        #subscription-run-modal .app-dialog-header,
+        #subscription-legacy-log-modal .app-dialog-header { flex: 0 0 auto; }
+        #subscription-run-modal .monitor-run-tabs { flex: 0 0 auto; display: flex; gap: 0.2rem; overflow-x: auto; scrollbar-width: thin; padding: 0.65rem 1.05rem; border-bottom: 1px solid var(--run-line); }
+        #subscription-run-modal .monitor-run-modal-body { flex: 1 1 0; min-height: 0; overflow: auto; padding: 1rem 1.05rem 1.3rem; }
+        .subscription-event-list { display: grid; gap: 0.28rem; }
+        .subscription-event-row { display: flex; align-items: baseline; gap: 0.55rem; padding: 0.38rem 0.5rem; border-left: 2px solid var(--run-line); border-radius: 0.35rem; background: var(--run-soft); color: var(--run-text); font-size: 0.78rem; line-height: 1.55; }
+        .subscription-event-row.is-warn { border-left-color: rgba(251, 191, 36, 0.75); background: rgba(251, 191, 36, 0.1); }
+        .subscription-event-row.is-error { border-left-color: rgba(248, 113, 113, 0.8); background: rgba(248, 113, 113, 0.12); }
+        .subscription-event-time { flex: 0 0 4.6rem; color: var(--run-muted); font-variant-numeric: tabular-nums; }
+        .subscription-event-stage { flex: 0 0 auto; padding: 0.02rem 0.34rem; border: 1px solid var(--run-line); border-radius: 999px; color: var(--run-muted); font-size: 0.66rem; font-weight: 700; white-space: nowrap; }
+        .subscription-event-text { flex: 1 1 auto; min-width: 0; color: var(--run-text); overflow-wrap: anywhere; white-space: pre-wrap; }
+        .subscription-stage-timeline { display: grid; gap: 0.45rem; margin: 0.45rem 0 0; }
+        .subscription-stage-row { display: grid; grid-template-columns: 5rem minmax(0, 1fr) auto; gap: 0.6rem; align-items: center; color: var(--run-text); font-size: 0.76rem; }
+        .subscription-stage-bar { height: 6px; overflow: hidden; border-radius: 999px; background: var(--run-soft); }
+        .subscription-stage-bar span { display: block; height: 100%; border-radius: 999px; background: #38bdf8; }
+        .subscription-stage-row.is-error .subscription-stage-bar span { background: #fb7185; }
+        .subscription-run-raw { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--run-text); font: 0.76rem/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+        /* 订阅记录的主标签是「命中 E1-E3」这类结果文字，比监控页的固定宽度状态词更长。 */
+        #subscription-run-list .monitor-run-side { flex: 0 0 auto; max-width: 42%; }
+        #subscription-run-list .monitor-run-status { white-space: normal; text-align: right; overflow-wrap: anywhere; }
+        #subscription-run-list .monitor-run-side .monitor-run-kind-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+        /* ID 选择器优先级高于 .hidden，隐藏必须显式写一条，否则「没有更多」时分页栏还在。 */
+        #subscription-run-more { display: flex; align-items: center; justify-content: center; gap: 0.65rem; flex-wrap: wrap; }
+        #subscription-run-more.hidden { display: none; }
+        #subscription-run-more-btn.hidden { display: none; }
+        .monitor-run-pagination-info { color: var(--run-muted); font-size: 0.72rem; font-variant-numeric: tabular-nums; }
+        @media (max-width: 640px) {
+            .subscription-run-modal-shell { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; }
+            .subscription-stage-row { grid-template-columns: 4.2rem minmax(0, 1fr); row-gap: 0.2rem; }
+            .subscription-stage-row .monitor-run-meta { grid-column: 1 / -1; }
+            .subscription-event-time { flex-basis: 3.6rem; }
+        }
         @media (max-width: 640px) {
             .monitor-runs-head { flex-direction: column; }
             .monitor-runs-actions { width: 100%; }
@@ -351,6 +385,11 @@
             font-weight: 700;
             backdrop-filter: blur(8px);
         }
+        .rec-card-status-owned {
+            background: rgba(5, 150, 105, 0.85);
+            color: #f0fdf4;
+            border: 1px solid rgba(16, 185, 129, 0.5);
+        }
         .rec-card-info {
             padding: 0.625rem 0.75rem 0;
             flex: 0 0 auto;
@@ -412,8 +451,13 @@
         .rec-card-btn {
             flex: 1 1 0;
             min-width: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             padding: 0.4rem 0.375rem;
+            border: 1px solid transparent;
             border-radius: 0.5rem;
+            box-sizing: border-box;
             font-size: 0.6875rem;
             font-weight: 700;
             text-align: center;
@@ -434,14 +478,15 @@
             .rec-tab-bar { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
             .rec-tab-bar::-webkit-scrollbar { display: none; }
             .rec-tab-btn { flex-shrink: 0; padding: 0.4rem 0.75rem; font-size: 0.75rem; }
-            /* 搜索栏堆叠 */
-            .rec-search-strip { flex-wrap: wrap; }
-            .rec-search-input-wrap { width: 100%; flex: none; order: -1; }
-            .rec-search-select { flex: 1; min-width: 0; }
-            .rec-search-btn { flex-shrink: 0; }
+            /* 搜索栏：一行排开，搜索框吃掉剩余宽度，分类下拉只用文字宽度（原来下拉 flex:1 拉满，
+               搜索框被挤到换行独占一行，看起来分类比搜索框还长）。 */
+            .rec-search-strip { flex-wrap: nowrap; gap: 0.4rem; }
+            .rec-search-input-wrap { flex: 1 1 auto; width: auto; min-width: 0; order: 0; }
+            .rec-search-select { flex: 0 0 auto; width: auto; max-width: 4.6rem; padding-left: 0.5rem; padding-right: 0.4rem; }
+            .rec-search-btn { flex: 0 0 auto; padding-left: 0.8rem; padding-right: 0.8rem; }
             .rec-explore-filters {
                 gap: 0.7rem;
-                padding: 0.8rem;
+                padding: 0;
                 border-radius: 1rem;
                 position: relative;
                 overflow: visible;
@@ -489,13 +534,6 @@
             .rec-explore-more-panel.is-collapsed {
                 display: none;
             }
-            .rec-explore-backdrop {
-                position: fixed;
-                inset: 0;
-                background: rgba(15, 23, 42, 0.38);
-                backdrop-filter: blur(8px);
-                z-index: 48;
-            }
             .rec-explore-more-panel {
                 position: fixed;
                 left: 0.75rem;
@@ -515,18 +553,8 @@
                 border-color: rgba(56, 189, 248, 0.18);
                 box-shadow: 0 20px 48px rgba(2, 6, 23, 0.55);
             }
-            .rec-explore-panel-header {
-                position: sticky;
-                top: -0.95rem;
-                margin: -0.95rem -0.95rem 0.8rem;
-                padding: 0.95rem 0.95rem 0.8rem;
-                background: inherit;
-                border-bottom: 1px solid rgba(191, 219, 254, 0.7);
-                z-index: 2;
-            }
-            html:not(.theme-day) .rec-explore-panel-header {
-                border-bottom-color: rgba(51, 65, 85, 0.75);
-            }
+            /* 面板内边距统一由 #page-recommendation 的作用域规则提供，
+               这里不要再给 header 加负外边距 / sticky（会把标题顶出面板边框）。 */
             .rec-explore-panel-title {
                 font-size: 0.98rem;
             }
@@ -606,12 +634,6 @@
             }
             .rec-explore-panel-actions {
                 display: grid;
-                position: sticky;
-                bottom: -0.95rem;
-                margin: 0.4rem -0.95rem -0.95rem;
-                padding: 0.8rem 0.95rem calc(0.95rem + env(safe-area-inset-bottom, 0px));
-                background: inherit;
-                border-top: 1px solid rgba(191, 219, 254, 0.7);
                 grid-template-columns: 5.5rem minmax(0, 1fr);
             }
             html:not(.theme-day) .rec-explore-panel-actions {
@@ -1022,9 +1044,6 @@
             border-color: rgba(51, 65, 85, 0.72);
             color: #cbd5e1;
         }
-        .rec-explore-backdrop {
-            display: none;
-        }
         .rec-explore-genres {
             display: flex;
             flex-wrap: wrap;
@@ -1222,6 +1241,15 @@
             background: rgba(30, 41, 59, 0.8);
             color: #cbd5e1;
         }
+        .rec-detail-owned {
+            margin-bottom: 0.75rem;
+            padding: 0.375rem 0.625rem;
+            border-radius: 0.375rem;
+            background: rgba(5, 150, 105, 0.15);
+            color: #6ee7b7;
+            font-size: 0.75rem;
+            font-weight: 700;
+        }
         .rec-detail-vote {
             display: flex;
             align-items: center;
@@ -1246,18 +1274,62 @@
             margin-bottom: 0.5rem;
         }
         .rec-detail-episodes strong { color: #f8fafc; font-weight: 700; }
-        .rec-detail-season-chips {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 0.375rem;
+        .rec-detail-seasons {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+            gap: 0.3rem;
             margin-bottom: 0.5rem;
         }
-        .rec-detail-season-chip {
-            padding: 0.2rem 0.5rem;
-            border-radius: 0.25rem;
-            background: rgba(30, 41, 59, 0.8);
+        .rec-detail-season-row {
+            display: flex;
+            align-items: center;
+            gap: 0.45rem;
+            min-width: 0;
+            padding: 0.3rem 0.5rem;
+            border-radius: 0.4rem;
+            background: rgba(30, 41, 59, 0.7);
             font-size: 0.6875rem;
+            line-height: 1.35;
+        }
+        .rec-detail-season-no {
+            flex-shrink: 0;
+            padding: 0.05rem 0.35rem;
+            border-radius: 0.25rem;
+            background: rgba(14, 165, 233, 0.18);
+            color: #7dd3fc;
+            font-weight: 800;
+            letter-spacing: 0.02em;
+        }
+        .rec-detail-season-name {
+            flex: 1 1 auto;
+            min-width: 0;
+            overflow: hidden;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+            color: #e2e8f0;
+            font-weight: 650;
+        }
+        .rec-detail-season-name.is-generic {
             color: #94a3b8;
+            font-weight: 500;
+        }
+        .rec-detail-season-count {
+            flex-shrink: 0;
+            color: #94a3b8;
+        }
+        .rec-detail-season-count.is-owned {
+            color: #34d399;
+            font-weight: 700;
+        }
+        .rec-detail-season-count.is-partial {
+            color: #fbbf24;
+            font-weight: 700;
+        }
+        .rec-detail-season-hint {
+            margin: -0.1rem 0 0.5rem;
+            color: #94a3b8;
+            font-size: 0.7rem;
+            line-height: 1.4;
         }
         .rec-detail-aliases {
             margin-top: 0.75rem;
@@ -1289,12 +1361,18 @@
         .rec-detail-btn {
             flex: 1 1 0;
             min-width: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             padding: 0.625rem 0.75rem;
+            border: 1px solid transparent;
             border-radius: 0.625rem;
+            box-sizing: border-box;
             font-size: 0.8125rem;
             font-weight: 700;
             text-align: center;
             white-space: nowrap;
+            line-height: 1.3;
             min-height: 2.5rem;
             transition: background-color 0.18s ease, color 0.18s ease;
         }
@@ -1376,8 +1454,15 @@
         }
         html.theme-day .rec-card-meta-text { color: #64748b !important; }
         html.theme-day .rec-card-original-title { color: #64748b !important; }
-        html.theme-day .rec-card-status-badge {
+        /* 白底胶囊只用于「想看清单」里的状态标签（字体本身是深色）；
+           「已有」是压在封面上的徽标，必须自带实色底色，不能被这条白底规则冲掉 */
+        html.theme-day .rec-card-status-badge:not(.rec-card-status-owned) {
             background: rgba(255,255,255,0.9) !important;
+        }
+        html.theme-day .rec-card-status-badge.rec-card-status-owned {
+            background: #059669 !important;
+            color: #ffffff !important;
+            border-color: rgba(4, 120, 87, 0.7) !important;
         }
         html.theme-day .rec-tab-bar {
             background: rgba(226, 232, 240, 0.5) !important;
@@ -1442,56 +1527,68 @@
         html.theme-day .rec-detail-tag-type { background: rgba(14, 165, 233, 0.12) !important; color: #0369a1 !important; }
         html.theme-day .rec-detail-tag-year { color: #475569 !important; }
         html.theme-day .rec-detail-tag-status { background: rgba(226, 232, 240, 0.9) !important; color: #334155 !important; }
+        html.theme-day .rec-detail-owned { background: rgba(5, 150, 105, 0.12) !important; color: #047857 !important; }
         html.theme-day .rec-detail-vote-score { color: #b45309 !important; }
         html.theme-day .rec-detail-vote-max { color: #94a3b8 !important; }
         html.theme-day .rec-detail-overview { color: #334155 !important; }
         html.theme-day .rec-detail-episodes { color: #475569 !important; }
         html.theme-day .rec-detail-episodes strong { color: #0f172a !important; }
-        html.theme-day .rec-detail-season-chip { background: rgba(226, 232, 240, 0.9) !important; color: #475569 !important; }
+        html.theme-day .rec-detail-season-row { background: rgba(226, 232, 240, 0.9) !important; }
+        html.theme-day .rec-detail-season-no { background: rgba(14, 165, 233, 0.16) !important; color: #0369a1 !important; }
+        html.theme-day .rec-detail-season-name { color: #1e293b !important; }
+        html.theme-day .rec-detail-season-name.is-generic { color: #64748b !important; }
+        html.theme-day .rec-detail-season-count { color: #475569 !important; }
+        html.theme-day .rec-detail-season-count.is-owned { color: #047857 !important; }
+        html.theme-day .rec-detail-season-count.is-partial { color: #b45309 !important; }
+        html.theme-day .rec-detail-season-hint { color: #64748b !important; }
         html.theme-day .rec-detail-aliases-label { color: #94a3b8 !important; }
         html.theme-day .rec-detail-alias-chip { background: rgba(226, 232, 240, 0.9) !important; color: #334155 !important; }
         html.theme-day .rec-detail-footer { border-color: rgba(182, 198, 219, 0.3) !important; }
         html.theme-day .rec-btn-watchlist {
-            background: rgba(249, 252, 255, 0.96) !important;
-            color: #24364b !important;
-            border-color: rgba(182, 198, 219, 0.24) !important;
+            background: rgba(226, 232, 240, 0.92) !important;
+            color: #334155 !important;
+            border-color: rgba(148, 163, 184, 0.45) !important;
         }
-        html.theme-day .rec-btn-watchlist:hover { background: rgba(226, 232, 240, 0.9) !important; }
+        html.theme-day .rec-btn-watchlist:hover {
+            background: rgba(203, 213, 225, 0.95) !important;
+            color: #1e293b !important;
+        }
         html.theme-day .rec-btn-watchlist-active {
-            background: rgba(252, 243, 212, 0.96) !important;
+            background: rgba(253, 230, 190, 0.96) !important;
             color: #8a4b05 !important;
-            border-color: rgba(217, 119, 6, 0.3) !important;
+            border-color: rgba(217, 119, 6, 0.45) !important;
         }
         html.theme-day .rec-btn-search-resource { background: #15803d !important; }
         html.theme-day .rec-btn-search-resource:hover { background: #16a34a !important; }
         html.theme-day .rec-btn-subscribe { background: #1d63e6 !important; }
         html.theme-day .rec-btn-subscribe:hover { background: #2563eb !important; }
         html.theme-day .rec-btn-remove {
-            background: rgba(249, 252, 255, 0.96) !important;
-            color: #24364b !important;
-            border-color: rgba(182, 198, 219, 0.24) !important;
+            background: rgba(226, 232, 240, 0.92) !important;
+            color: #334155 !important;
+            border-color: rgba(148, 163, 184, 0.45) !important;
         }
         html.theme-day .rec-btn-remove:hover { background: #fee2e2 !important; color: #991b1b !important; }
         html.theme-day .rec-detail-btn-watchlist {
-            background: rgba(249, 252, 255, 0.96) !important;
-            color: #24364b !important;
-            border-color: rgba(182, 198, 219, 0.24) !important;
+            background: rgba(226, 232, 240, 0.92) !important;
+            color: #334155 !important;
+            border-color: rgba(148, 163, 184, 0.45) !important;
         }
-        html.theme-day .rec-detail-btn-watchlist:hover { background: rgba(226, 232, 240, 0.9) !important; }
+        html.theme-day .rec-detail-btn-watchlist:hover {
+            background: rgba(203, 213, 225, 0.95) !important;
+            color: #1e293b !important;
+        }
         html.theme-day .rec-detail-btn-watchlist-active {
-            background: rgba(252, 243, 212, 0.96) !important;
+            background: rgba(253, 230, 190, 0.96) !important;
             color: #8a4b05 !important;
-            border-color: rgba(217, 119, 6, 0.3) !important;
+            border-color: rgba(217, 119, 6, 0.45) !important;
         }
         html.theme-day .rec-detail-btn-search { background: #15803d !important; }
         html.theme-day .rec-detail-btn-search:hover { background: #16a34a !important; }
         html.theme-day .rec-detail-btn-subscribe { background: #1d63e6 !important; }
         html.theme-day .rec-detail-btn-subscribe:hover { background: #2563eb !important; }
         /* ── theme-day: explore filters ── */
-        html.theme-day .rec-explore-filters {
-            background: rgba(241, 245, 249, 0.6) !important;
-            border-color: rgba(182, 198, 219, 0.3) !important;
-        }
+        /* 面板本体的日间配色统一在 #page-recommendation 段落里定义，
+           这里不再用 !important 覆盖，否则会压掉新版折叠面板的底色。 */
         html.theme-day .rec-explore-summary-label { color: #334155 !important; }
         html.theme-day .rec-explore-summary-count { color: #0284c7 !important; }
         html.theme-day .rec-explore-more-toggle {
@@ -1937,6 +2034,13 @@
         html.theme-day .help-rich-example b { color: #047857 !important; }
         .footer-link { color: #38bdf8; text-decoration: underline; text-underline-offset: 3px; }
         .footer-link:hover { color: #7dd3fc; }
+        .footer-link-button {
+            background: none;
+            border: 0;
+            padding: 0;
+            font: inherit;
+            cursor: pointer;
+        }
         .global-toast-stack {
             position: fixed;
             z-index: 90;
@@ -3141,6 +3245,130 @@
             border-radius: 999px;
             border: 2px solid transparent;
             background-clip: padding-box;
+        }
+        /* 订阅编辑弹窗：常显的基础卡 + 可折叠的进阶分区 */
+        .subscription-modal-shell {
+            max-width: 56rem;
+        }
+        .subscription-basic-card {
+            border: 1px solid rgba(51, 65, 85, 0.9);
+            border-radius: 1.4rem;
+            background: rgba(15, 23, 42, 0.55);
+            padding: 1rem;
+        }
+        .subscription-tmdb-card {
+            border: 1px solid rgba(51, 65, 85, 0.55);
+            border-radius: 1.1rem;
+            background: rgba(15, 23, 42, 0.42);
+            padding: 0.85rem 1rem;
+        }
+        .subscription-enabled-toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+            padding: 0.3rem 0.6rem;
+            border-radius: 0.75rem;
+            border: 1px solid rgba(51, 65, 85, 0.9);
+            font-size: 0.8rem;
+            color: #cbd5e1;
+            cursor: pointer;
+        }
+        .subscription-fold {
+            border: 1px solid rgba(51, 65, 85, 0.9);
+            border-radius: 1.4rem;
+            background: rgba(15, 23, 42, 0.4);
+            overflow: hidden;
+        }
+        .subscription-fold-head {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+            padding: 0.78rem 1.05rem;
+            cursor: pointer;
+            list-style: none;
+        }
+        .subscription-fold-head::-webkit-details-marker {
+            display: none;
+        }
+        .subscription-fold-head:hover {
+            background: rgba(30, 41, 59, 0.5);
+        }
+        .subscription-fold-arrow {
+            font-size: 0.72rem;
+            color: #94a3b8;
+            transition: transform 0.18s ease;
+        }
+        .subscription-fold[open] .subscription-fold-arrow {
+            transform: rotate(90deg);
+        }
+        .subscription-fold-title {
+            font-size: 0.9rem;
+            font-weight: 700;
+            color: #e2e8f0;
+            white-space: nowrap;
+        }
+        .subscription-fold-summary {
+            margin-left: auto;
+            font-size: 0.72rem;
+            line-height: 1.4;
+            color: #94a3b8;
+            text-align: right;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .subscription-fold-body {
+            padding: 0.95rem 1.05rem 1.05rem;
+            border-top: 1px solid rgba(51, 65, 85, 0.6);
+        }
+        .subscription-fold-help {
+            font-size: 0.72rem;
+            color: #94a3b8;
+        }
+        .subscription-fold-help > summary {
+            cursor: pointer;
+            color: #7dd3fc;
+        }
+        .subscription-fold-help > div {
+            margin-top: 0.4rem;
+        }
+        @media (max-width: 640px) {
+            .subscription-fold-head {
+                flex-wrap: wrap;
+                row-gap: 0.2rem;
+            }
+            .subscription-fold-summary {
+                width: 100%;
+                margin-left: 1.3rem;
+                text-align: left;
+            }
+        }
+        html.theme-day .subscription-basic-card,
+        html.theme-day .subscription-fold {
+            background: #ffffff;
+            border-color: rgba(203, 213, 225, 0.9);
+        }
+        html.theme-day .subscription-tmdb-card {
+            background: rgba(248, 250, 252, 0.9);
+            border-color: rgba(203, 213, 225, 0.85);
+        }
+        html.theme-day .subscription-fold-head:hover {
+            background: rgba(241, 245, 249, 0.9);
+        }
+        html.theme-day .subscription-fold-title {
+            color: #0f172a;
+        }
+        html.theme-day .subscription-fold-summary,
+        html.theme-day .subscription-fold-arrow,
+        html.theme-day .subscription-fold-help {
+            color: #64748b;
+        }
+        html.theme-day .subscription-fold-body {
+            border-top-color: rgba(226, 232, 240, 1);
+        }
+        html.theme-day .subscription-enabled-toggle {
+            color: #334155;
+            border-color: rgba(203, 213, 225, 0.95);
         }
         .monitor-modal-footer-shell,
         .resource-import-footer-shell,
@@ -4885,6 +5113,25 @@
                 radial-gradient(circle at top right, rgba(56, 189, 248, 0.12), transparent 28%),
                 linear-gradient(180deg, rgba(15, 23, 42, 0.98), rgba(2, 6, 23, 0.98));
         }
+        /* 任务列表弹窗：外壳顶到可用高度、列表自己滚。
+           原来是外层 p-4 + 外壳 mt-[4vh] + 列表自封 min(56vh, 560px)，三个上限互相打架——
+           屏幕越高底部空白越大（1080 高的屏能空出 200px+），而列表反而早早停止长高。
+           现在上下各留 0.7rem 边距 + 1.4vh 顶距，其余全给列表。 */
+        #resource-job-modal {
+            padding: 0.7rem;
+        }
+        #resource-job-modal .resource-job-modal-shell {
+            margin-top: 1.4vh;
+            max-height: calc(100vh - 1.4rem - 1.4vh);
+            /* 手机浏览器的 100vh 含地址栏区域，边距收窄后底部会被工具栏盖住几像素；
+               支持 dvh 就用动态视口高度（不支持的浏览器忽略这一行）。 */
+            max-height: calc(100dvh - 1.4rem - 1.4vh);
+        }
+        #resource-job-modal .resource-job-modal-list {
+            flex: 1 1 auto;
+            min-height: 0;
+            max-height: none;
+        }
         .resource-job-modal-header {
             display: flex;
             align-items: flex-start;
@@ -4947,6 +5194,12 @@
             flex-direction: column;
             gap: 0.24rem;
             z-index: 8;
+        }
+        /* 这条下拉是 display: flex，权重和 tailwind 的 .hidden{display:none} 相同、
+           但 index.css 在后面，所以 .hidden 收不起来——必须自己补一份，
+           否则「清空」下面的三项一直挂在弹窗里。 */
+        .resource-job-clear-dropdown.hidden {
+            display: none;
         }
         .resource-job-clear-item {
             width: 100%;
@@ -5592,6 +5845,9 @@
             font-size: 0.78rem;
             font-weight: 850;
             white-space: nowrap;
+            /* 任务弹窗父层带 backdrop-filter，移动端滚动合成时按钮的纯色底偶尔会被吞掉
+               （滚动时看得见、停手变灰）。提升成独立合成层能固定住重绘结果。 */
+            transform: translateZ(0);
         }
         .resource-job-type-tab:hover {
             color: #e0f2fe;
@@ -7162,6 +7418,107 @@
             background: linear-gradient(135deg, #d97706, #b45309);
             border-color: rgba(251, 191, 36, 0.45);
         }
+        /* 关于页「支持这个项目」：二维码在日/夜间都保持白底，深色底上会扫不出来 */
+        #page-about .about-support-lead {
+            margin-top: 0.5rem;
+            font-size: 0.82rem;
+            line-height: 1.75;
+            color: #94a3b8;
+        }
+        #page-about .about-support-body {
+            display: grid;
+            /* 第一列跟着二维码实际宽度走，避免只放一张时右边空出一大块 */
+            grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+            gap: 1rem 1.6rem;
+            align-items: start;
+            margin-top: 1rem;
+        }
+        #page-about .about-support-empty {
+            grid-column: 1 / -1;
+            margin: 0;
+            padding: 0.65rem 0.8rem;
+            border-radius: 0.8rem;
+            border: 1px dashed rgba(148, 163, 184, 0.45);
+            font-size: 0.75rem;
+            line-height: 1.6;
+            color: #94a3b8;
+        }
+        #page-about .about-support-empty code {
+            padding: 0 0.25rem;
+            border-radius: 0.3rem;
+            background: rgba(148, 163, 184, 0.16);
+            font-size: 0.72rem;
+        }
+        #page-about .about-sponsor-qrs {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 1rem;
+        }
+        /* 只有一张二维码时不要留空轨道：否则图片和右侧说明之间会空出一整列 */
+        #page-about .about-sponsor-qrs:has(> .about-sponsor-qr.is-missing),
+        #page-about .about-sponsor-qrs:has(> .about-sponsor-qr:only-child) {
+            grid-template-columns: minmax(0, 1fr);
+        }
+        #page-about .about-sponsor-qr {
+            margin: 0;
+            max-width: 340px;
+            padding: 0.6rem;
+            border-radius: 0.9rem;
+            background: #ffffff;
+            border: 1px solid rgba(148, 163, 184, 0.35);
+            box-shadow: 0 10px 22px rgba(2, 6, 23, 0.22);
+        }
+        #page-about .about-sponsor-qr.is-missing { display: none; }
+        /* 单张时没有并排的第二张，可以放到更大，横屏也不用凑近看 */
+        #page-about .about-sponsor-qrs > .about-sponsor-qr:only-child,
+        #page-about .about-sponsor-qrs:has(> .about-sponsor-qr.is-missing) > .about-sponsor-qr:not(.is-missing) {
+            width: 460px;
+            max-width: 100%;
+        }
+        #page-about .about-sponsor-qr-link {
+            display: block;
+            cursor: zoom-in;
+            border-radius: 0.55rem;
+            overflow: hidden;
+        }
+        #page-about .about-sponsor-qr img {
+            display: block;
+            width: 100%;
+            height: auto;
+            border-radius: 0.55rem;
+        }
+        #page-about .about-sponsor-qr figcaption {
+            margin-top: 0.5rem;
+            text-align: center;
+            font-size: 0.74rem;
+            font-weight: 800;
+            color: #475569;
+        }
+        #page-about .about-support-notes p {
+            margin: 0 0 0.5rem;
+            font-size: 0.78rem;
+            line-height: 1.75;
+            color: #94a3b8;
+        }
+        #page-about .about-support-notes p:last-child { margin-bottom: 0; }
+        html.theme-day #page-about .about-support-lead,
+        html.theme-day #page-about .about-support-notes p,
+        html.theme-day #page-about .about-support-empty { color: #475569; }
+        html.theme-day #page-about .about-sponsor-qr { box-shadow: 0 8px 18px rgba(15, 23, 42, 0.12); }
+        @media (max-width: 720px) {
+            #page-about .about-support-body { grid-template-columns: minmax(0, 1fr); }
+            /* 手机上二维码单独占一行、铺满内容宽度，扫码时不用把手机凑到屏幕前 */
+            #page-about .about-sponsor-qrs {
+                grid-template-columns: minmax(0, 1fr);
+                gap: 0.9rem;
+            }
+            #page-about .about-sponsor-qr,
+            #page-about .about-sponsor-qr:only-child {
+                max-width: 100%;
+                width: 100%;
+            }
+            #page-about .about-sponsor-qr figcaption { font-size: 0.8rem; }
+        }
         @media (max-width: 1024px) {
             #main-nav-actions { width: auto; justify-content: flex-end; }
             .footer-text { padding: 1rem 0 1rem; }
@@ -7827,9 +8184,9 @@
             .resource-quick-link-note {
                 font-size: 0.72rem;
             }
+            /* 高度与上下边距统一由基础规则里的 `#resource-job-modal` 决定，
+               手机上只把内边距收小一点。 */
             .resource-job-modal-shell {
-                margin-top: 1vh;
-                max-height: 95vh;
                 padding: 0.95rem;
             }
             .strm-cleanup-modal-shell {
@@ -9837,7 +10194,7 @@
         html.theme-day .summary-skip { color: #b45309 !important; }
         html.theme-day .summary-fail { color: #dc2626 !important; }
         html.theme-day .summary-delete { color: #0369a1 !important; }
-        html.theme-day input,
+        html.theme-day input:not([type="range"]),
         html.theme-day select,
         html.theme-day textarea {
             background: #ffffff !important;
@@ -10082,6 +10439,10 @@
                 justify-content: flex-end;
                 width: auto;
             }
+            /* 卡片头一行：左侧标题块（标题 + 最近接收/整理那行）比按钮高，
+               按钮要跟它垂直居中，而不是贴着顶边。展开的详情渲染在这一行之外，
+               所以展开/收起不会把右侧按钮往下拽。 */
+            #page-monitor .monitor-task-head-row { align-items: center; }
         }
         #page-monitor .monitor-task-icon-btn,
         #page-monitor .monitor-intro-toggle-btn {
@@ -10584,6 +10945,31 @@
             background: rgba(127, 29, 29, 0.55);
             color: #fca5a5;
         }
+        /* 连载中 / 已完结：TMDB 状态徽章。完结但还差集时也会显示「差 N 集」，
+           和「集数追平」区分开——追平不等于完结。 */
+        #page-subscription .subscription-air-status-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 1.25rem;
+            padding: 0 0.5rem;
+            border-radius: 9999px;
+            border: 1px solid transparent;
+            font-size: 10px;
+            font-weight: 700;
+            line-height: 1;
+            white-space: nowrap;
+        }
+        #page-subscription .subscription-air-status-badge-ongoing {
+            border-color: rgba(56, 189, 248, 0.45);
+            background: rgba(8, 47, 73, 0.55);
+            color: #7dd3fc;
+        }
+        #page-subscription .subscription-air-status-badge-ended {
+            border-color: rgba(148, 163, 184, 0.45);
+            background: rgba(51, 65, 85, 0.6);
+            color: #e2e8f0;
+        }
         html.theme-day #page-subscription .subscription-task-search-btn {
             background: #0e7490 !important;
             color: #ffffff !important;
@@ -10621,6 +11007,18 @@
             background: #fee2e2;
             border-color: rgba(185, 28, 28, 0.5);
             color: #7f1d1d;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.76), 0 1px 2px rgba(15, 23, 42, 0.08);
+        }
+        html.theme-day #page-subscription .subscription-air-status-badge-ongoing {
+            background: #e0f2fe;
+            border-color: rgba(14, 116, 144, 0.5);
+            color: #0c4a6e;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.76), 0 1px 2px rgba(15, 23, 42, 0.08);
+        }
+        html.theme-day #page-subscription .subscription-air-status-badge-ended {
+            background: #f1f5f9;
+            border-color: rgba(100, 116, 139, 0.5);
+            color: #334155;
             box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.76), 0 1px 2px rgba(15, 23, 42, 0.08);
         }
         html.theme-day #page-subscription .subscription-task-icon-btn,
@@ -11611,7 +12009,7 @@
             color: var(--shell-text-main);
         }
 
-        html:not(.theme-day) input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
+        html:not(.theme-day) input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]),
         html:not(.theme-day) select,
         html:not(.theme-day) textarea,
         html:not(.theme-day) .resource-source-manager-search,
@@ -11627,7 +12025,7 @@
             color-scheme: dark;
         }
 
-        html:not(.theme-day) input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"])::placeholder,
+        html:not(.theme-day) input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"])::placeholder,
         html:not(.theme-day) textarea::placeholder,
         html:not(.theme-day) .resource-search-input::placeholder,
         html:not(.theme-day) .resource-source-manager-search::placeholder,
@@ -11637,7 +12035,7 @@
             color: var(--night-field-muted) !important;
         }
 
-        html:not(.theme-day) input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):hover,
+        html:not(.theme-day) input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):hover,
         html:not(.theme-day) select:hover,
         html:not(.theme-day) textarea:hover,
         html:not(.theme-day) .resource-source-manager-search:hover,
@@ -11649,7 +12047,7 @@
             border-color: var(--night-field-stroke-hover) !important;
         }
 
-        html:not(.theme-day) input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):focus,
+        html:not(.theme-day) input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):focus,
         html:not(.theme-day) select:focus,
         html:not(.theme-day) textarea:focus,
         html:not(.theme-day) .resource-source-manager-search:focus,
@@ -14048,6 +14446,317 @@
             min-width: 0;
         }
 
+        .scraper-duplicates-panel {
+            flex: 0 0 auto;
+            display: flex;
+            flex-direction: column;
+            gap: 0.55rem;
+            border: 1px solid rgba(56, 189, 248, 0.32);
+            border-radius: 10px;
+            background: rgba(8, 22, 42, 0.78);
+            padding: 0.7rem 0.75rem;
+            margin-bottom: 0.75rem;
+            max-height: min(52vh, 520px);
+        }
+
+        .scraper-duplicates-panel.hidden {
+            display: none;
+        }
+
+        /* 查重模式：浏览区切成查重视图。文件列表、勾选栏、面包屑全部收起，
+           查重结果自己吃满整块面板——它们同屏只会互相抢高度，谁都不够用。 */
+        #page-scraper.is-duplicates-mode .scraper-breadcrumbs,
+        #page-scraper.is-duplicates-mode .scraper-browser-popovers,
+        #page-scraper.is-duplicates-mode .scraper-selection-bar,
+        #page-scraper.is-duplicates-mode .scraper-move-buffer,
+        #page-scraper.is-duplicates-mode .scraper-entry-table,
+        #page-scraper.is-duplicates-mode .scraper-browser-controls .scraper-icon-btn {
+            display: none !important;
+        }
+
+        #page-scraper.is-duplicates-mode .scraper-duplicates-panel {
+            flex: 1 1 auto;
+            min-height: 0;
+            max-height: none;
+            margin-bottom: 0;
+        }
+
+        #page-scraper.is-duplicates-mode .scraper-duplicates-list {
+            flex: 1 1 auto;
+            min-height: 0;
+        }
+
+        .scraper-duplicates-head {
+            display: flex;
+            justify-content: flex-start;
+            align-items: flex-start;
+            gap: 0.5rem;
+            flex-wrap: wrap;
+        }
+
+        .scraper-duplicates-heading {
+            min-width: 0;
+        }
+
+        .scraper-duplicates-title {
+            color: #f8fafc;
+            font-size: 0.98rem;
+            font-weight: 850;
+            line-height: 1.25;
+        }
+
+        .scraper-duplicates-meta {
+            color: #94a3b8;
+            font-size: 0.78rem;
+            margin-top: 0.15rem;
+        }
+
+        .scraper-duplicates-actions {
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            /* 操作组推住右边界，让「退出查重」始终贴在它右侧。 */
+            margin-left: auto;
+        }
+
+        .scraper-duplicates-exit {
+            flex: 0 0 auto;
+        }
+
+        .scraper-duplicates-summary {
+            color: #cbd5e1;
+            font-size: 0.82rem;
+        }
+
+        .scraper-duplicates-summary b {
+            color: #e2e8f0;
+        }
+
+        .scraper-duplicates-list {
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+            padding-right: 0.15rem;
+        }
+
+        .scraper-dup-group {
+            border: 1px solid rgba(51, 65, 85, 0.85);
+            border-radius: 8px;
+            background: rgba(15, 23, 42, 0.7);
+            padding: 0.5rem 0.55rem;
+        }
+
+        .scraper-dup-group.is-invalid {
+            border-color: rgba(248, 113, 113, 0.65);
+            background: rgba(69, 10, 10, 0.4);
+        }
+
+        .scraper-dup-group-head {
+            display: flex;
+            align-items: center;
+            gap: 0.45rem;
+            flex-wrap: wrap;
+            margin-bottom: 0.4rem;
+        }
+
+        .scraper-dup-badge {
+            border-radius: 999px;
+            padding: 0.1rem 0.45rem;
+            font-size: 0.7rem;
+            font-weight: 850;
+        }
+
+        .scraper-dup-badge.is-exact {
+            background: rgba(16, 185, 129, 0.18);
+            color: #6ee7b7;
+            border: 1px solid rgba(16, 185, 129, 0.4);
+        }
+
+        .scraper-dup-badge.is-version {
+            background: rgba(245, 158, 11, 0.16);
+            color: #fcd34d;
+            border: 1px solid rgba(245, 158, 11, 0.4);
+        }
+
+        .scraper-dup-group-label {
+            color: #e2e8f0;
+            font-weight: 840;
+            font-size: 0.84rem;
+        }
+
+        .scraper-dup-group-hint {
+            color: #94a3b8;
+            font-size: 0.76rem;
+        }
+
+        .scraper-dup-file {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.3rem 0.35rem;
+            border-radius: 6px;
+            cursor: pointer;
+        }
+
+        .scraper-dup-file:hover {
+            background: rgba(30, 41, 59, 0.7);
+        }
+
+        .scraper-dup-file.is-keep {
+            background: rgba(16, 185, 129, 0.08);
+        }
+
+        .scraper-dup-file-main {
+            min-width: 0;
+            flex: 1 1 auto;
+            display: flex;
+            flex-direction: column;
+            gap: 0.1rem;
+        }
+
+        .scraper-dup-file-name {
+            color: #e2e8f0;
+            font-size: 0.82rem;
+            overflow-wrap: anywhere;
+        }
+
+        .scraper-dup-file-path {
+            color: #64748b;
+            font-size: 0.72rem;
+            overflow-wrap: anywhere;
+        }
+
+        .scraper-dup-file-meta {
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+            color: #94a3b8;
+            font-size: 0.74rem;
+            white-space: nowrap;
+        }
+
+        .scraper-dup-sha {
+            color: #64748b;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+
+        .scraper-dup-keep {
+            color: #6ee7b7;
+            font-size: 0.72rem;
+            font-weight: 850;
+            white-space: nowrap;
+        }
+
+        .scraper-dup-warn {
+            color: #fca5a5;
+            font-size: 0.76rem;
+            margin-top: 0.3rem;
+        }
+
+        .scraper-dup-empty {
+            color: #94a3b8;
+            font-size: 0.82rem;
+            padding: 0.4rem 0.1rem;
+        }
+
+        .scraper-dup-empty.is-error {
+            color: #fca5a5;
+        }
+
+        .scraper-dup-hints {
+            border-top: 1px dashed rgba(100, 116, 139, 0.5);
+            padding-top: 0.45rem;
+            margin-top: 0.15rem;
+        }
+
+        .scraper-dup-hints-title {
+            color: #cbd5e1;
+            font-size: 0.78rem;
+            font-weight: 840;
+        }
+
+        .scraper-dup-hints ul {
+            margin: 0.25rem 0 0;
+            padding-left: 1.05rem;
+            color: #94a3b8;
+            font-size: 0.76rem;
+        }
+
+        /* 日间模式：面板/分组/文字全部换成浅底深字，绿色、橙色徽章同步调深以保对比。 */
+        html.theme-day .scraper-duplicates-panel {
+            border-color: #cbd5e1;
+            background: #ffffff;
+            box-shadow: 0 12px 28px rgba(15, 23, 42, 0.08);
+        }
+
+        html.theme-day .scraper-duplicates-title,
+        html.theme-day .scraper-dup-group-label,
+        html.theme-day .scraper-dup-file-name,
+        html.theme-day .scraper-duplicates-summary b {
+            color: #0f172a;
+        }
+
+        html.theme-day .scraper-duplicates-meta,
+        html.theme-day .scraper-duplicates-summary,
+        html.theme-day .scraper-dup-group-hint,
+        html.theme-day .scraper-dup-file-meta,
+        html.theme-day .scraper-dup-empty,
+        html.theme-day .scraper-dup-hints ul {
+            color: #475569;
+        }
+
+        html.theme-day .scraper-dup-file-path,
+        html.theme-day .scraper-dup-sha,
+        html.theme-day .scraper-dup-hints-title {
+            color: #64748b;
+        }
+
+        html.theme-day .scraper-dup-group {
+            border-color: #dbe3ef;
+            background: #f8fafc;
+        }
+
+        html.theme-day .scraper-dup-group.is-invalid {
+            border-color: #f87171;
+            background: #fef2f2;
+        }
+
+        html.theme-day .scraper-dup-file:hover {
+            background: #eef2f7;
+        }
+
+        html.theme-day .scraper-dup-file.is-keep {
+            background: #f0fdf4;
+        }
+
+        html.theme-day .scraper-dup-badge.is-exact {
+            background: #d1fae5;
+            color: #065f46;
+            border-color: #34d399;
+        }
+
+        html.theme-day .scraper-dup-badge.is-version {
+            background: #fef3c7;
+            color: #92400e;
+            border-color: #f59e0b;
+        }
+
+        html.theme-day .scraper-dup-keep {
+            color: #047857;
+        }
+
+        html.theme-day .scraper-dup-warn,
+        html.theme-day .scraper-dup-empty.is-error {
+            color: #b91c1c;
+        }
+
+        html.theme-day .scraper-dup-hints {
+            border-top-color: #dbe3ef;
+        }
+
         .scraper-selection-bar,
         .scraper-move-buffer {
             flex: 0 0 auto;
@@ -14077,10 +14786,78 @@
         }
 
         .scraper-selection-actions {
-            overflow-x: auto;
-            flex-wrap: nowrap;
+            /* 这里不能出现 overflow 裁剪：「更多」下拉是绝对定位在按钮下面的，
+               容器一旦 overflow-x: auto / hidden，下拉会被整个裁掉（点了像没反应）。
+               overflow 只要有一个方向不是 visible，另一个方向也会被算成 auto。
+               横向放不下就让按钮折行，不要做成横向滚动条。 */
+            overflow: visible;
+            flex-wrap: wrap;
             max-width: 100%;
             padding-bottom: 0.08rem;
+        }
+
+        /* 「更多」下拉：移动 / 区间选择 / 扫描监控 / 查重 这些低频操作收进这里，
+           勾选栏常驻按钮只留重命名、复制、删除、批量整理。 */
+        .scraper-selection-more {
+            position: relative;
+            display: inline-flex;
+            flex: 0 0 auto;
+        }
+
+        .scraper-selection-more > .scraper-compact-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.22rem;
+        }
+
+        .scraper-more-caret {
+            font-size: 0.62rem;
+            line-height: 1;
+            opacity: 0.8;
+        }
+
+        .scraper-selection-more-menu {
+            position: absolute;
+            top: calc(100% + 6px);
+            right: 0;
+            z-index: 24;
+            min-width: 9.5rem;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            padding: 0.32rem;
+            border: 1px solid rgba(51, 65, 85, 0.92);
+            border-radius: 10px;
+            background: rgba(15, 23, 42, 0.98);
+            box-shadow: 0 18px 40px rgba(2, 6, 23, 0.45);
+        }
+
+        .scraper-selection-more-menu.hidden { display: none; }
+
+        .scraper-menu-item {
+            appearance: none;
+            border: 0;
+            border-radius: 7px;
+            background: transparent;
+            color: #e2e8f0;
+            font-family: inherit;
+            font-size: 0.8rem;
+            font-weight: 700;
+            text-align: left;
+            padding: 0.46rem 0.6rem;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .scraper-menu-item:hover:not(:disabled) {
+            background: rgba(56, 189, 248, 0.16);
+            color: #f8fafc;
+        }
+
+        .scraper-menu-item:disabled,
+        .scraper-menu-item.btn-disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
         }
 
         .scraper-binding-pill {
@@ -15379,6 +16156,206 @@
 
         .scraper-prompt-actions { margin-top: 0.85rem; }
 
+        .scraper-share-shell { width: min(480px, 100%); }
+
+        .scraper-share-form {
+            margin-top: 0.85rem;
+            display: grid;
+            gap: 0.7rem;
+        }
+
+        .scraper-share-field {
+            display: grid;
+            gap: 0.3rem;
+        }
+
+        .scraper-share-label {
+            color: #94a3b8;
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+
+        .scraper-share-modes {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.4rem;
+        }
+
+        .scraper-share-mode {
+            display: flex;
+            align-items: center;
+            gap: 0.35rem;
+            border: 1px solid rgba(71, 85, 105, 0.8);
+            border-radius: 6px;
+            padding: 0.3rem 0.5rem;
+            cursor: pointer;
+            min-width: 0;
+        }
+
+        .scraper-share-mode input {
+            margin: 0;
+            accent-color: #38bdf8;
+        }
+
+        .scraper-share-mode-text {
+            display: grid;
+            color: #e2e8f0;
+            font-size: 0.78rem;
+            line-height: 1.2;
+        }
+
+        .scraper-share-mode-text small {
+            color: #94a3b8;
+            font-size: 0.66rem;
+        }
+
+        .scraper-share-code {
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+        }
+
+        .scraper-share-result {
+            margin-top: 0.85rem;
+            display: grid;
+            gap: 0.35rem;
+        }
+
+        .scraper-share-result-label {
+            color: #94a3b8;
+            font-size: 0.75rem;
+            font-weight: 700;
+        }
+
+        .scraper-share-link,
+        .scraper-share-codepreview,
+        .scraper-share-medialine {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+
+        .scraper-share-codepreview { letter-spacing: 0.18em; }
+
+        .scraper-share-meta {
+            color: #94a3b8;
+            font-size: 0.72rem;
+        }
+
+        .scraper-share-copyrow {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.4rem;
+            margin-top: 0.2rem;
+        }
+
+        /* === 分享弹窗的影视信息区（默认关闭，打开才识别） === */
+        .scraper-share-toggle {
+            display: flex;
+            gap: 0.45rem;
+            align-items: flex-start;
+            cursor: pointer;
+        }
+
+        .scraper-share-toggle input { margin-top: 0.15rem; }
+
+        .scraper-share-toggle-text {
+            display: flex;
+            flex-direction: column;
+            gap: 0.1rem;
+            color: #e2e8f0;
+            font-size: 0.86rem;
+        }
+
+        .scraper-share-toggle-text small {
+            color: #94a3b8;
+            font-size: 0.72rem;
+            font-weight: 400;
+        }
+
+        .scraper-share-media-body {
+            margin-top: 0.4rem;
+            display: grid;
+            gap: 0.3rem;
+        }
+
+        .scraper-share-media-body.hidden { display: none; }
+
+        .scraper-share-media-line {
+            color: #e2e8f0;
+            font-size: 0.85rem;
+            font-weight: 600;
+            word-break: break-all;
+        }
+
+        .scraper-share-media-meta,
+        .scraper-share-media-hint {
+            color: #94a3b8;
+            font-size: 0.72rem;
+        }
+
+        .scraper-share-media-edit { justify-self: start; }
+
+        .scraper-share-media-panel {
+            display: grid;
+            gap: 0.35rem;
+            margin-top: 0.2rem;
+        }
+
+        .scraper-share-media-searchrow {
+            display: flex;
+            gap: 0.35rem;
+            align-items: center;
+        }
+
+        .scraper-share-media-searchrow .scraper-input {
+            min-width: 0;
+            flex: 1 1 auto;
+        }
+
+        .scraper-share-media-type {
+            flex: 0 0 auto;
+            max-width: 5.2rem;
+        }
+
+        .scraper-share-media-results {
+            display: grid;
+            gap: 0.25rem;
+            max-height: 10.5rem;
+            overflow-y: auto;
+        }
+
+        .scraper-share-media-item {
+            display: flex;
+            flex-direction: column;
+            gap: 0.1rem;
+            padding: 0.4rem 0.55rem;
+            border-radius: 0.55rem;
+            border: 1px solid rgba(148, 163, 184, 0.28);
+            background: rgba(148, 163, 184, 0.08);
+            color: #e2e8f0;
+            font-size: 0.82rem;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .scraper-share-media-item:hover { background: rgba(148, 163, 184, 0.16); }
+
+        .scraper-share-media-item small {
+            color: #94a3b8;
+            font-size: 0.7rem;
+        }
+
+        @media (max-width: 480px) {
+            .scraper-share-media-searchrow { flex-wrap: wrap; }
+            .scraper-share-media-searchrow .scraper-input { flex: 1 1 100%; }
+            .scraper-share-media-type { max-width: none; flex: 1 1 auto; }
+        }
+
+        /* .scraper-share-form 用了 display:grid，.hidden 必须显式兜住，否则 grid 会盖掉 display:none。 */
+        .scraper-share-form.hidden,
+        .scraper-share-result.hidden,
+        .scraper-share-code.hidden {
+            display: none;
+        }
+
         @media (max-width: 1120px) {
             .scraper-workgrid { grid-template-columns: 1fr; }
         }
@@ -15420,12 +16397,38 @@
                 width: 100%;
             }
 
+            /* 七个常驻按钮（选区/重命名/复制/移动/删除/整理/更多）要在手机上一行排完。
+               用 flex 而不是 auto-fit 网格：网格每列最小 3.6rem，七列一乘就 400px+，
+               注定折成两行。短标签 + 0.68rem 字号 + 0.3rem 内边距后整行约 290px，
+               360px 以上都是一行；320~344px 的老窄机在下面再收一档。
+               真放不下（勾了 1 个条目时多出「生成预览」、预览模式多出三个按钮）才折行兜底，
+               不会互相压字。 */
             .scraper-selection-actions {
-                display: grid;
-                grid-template-columns: repeat(7, minmax(0, 1fr));
-                gap: 0.4rem;
-                overflow-x: visible;
+                display: flex;
+                flex-wrap: wrap;
+                gap: 0.3rem;
+                /* 同桌面：绝不能裁 overflow，「更多」下拉要能溢出到列表上方。 */
+                overflow: visible;
                 padding-bottom: 0;
+            }
+
+            /* 「更多」跟着其他按钮一起均分宽度；整列宽会把这一行顶成两行。
+               下拉仍贴着右边缘展开，不顶出屏幕。 */
+            .scraper-selection-more {
+                flex: 1 1 auto;
+                display: flex;
+            }
+
+            .scraper-selection-more > .scraper-compact-btn {
+                flex: 1 1 auto;
+                justify-content: center;
+            }
+
+            .scraper-selection-more-menu {
+                left: auto;
+                right: 0;
+                min-width: 8.5rem;
+                max-width: calc(100vw - 1.6rem);
             }
 
             .scraper-action-label-full {
@@ -15458,18 +16461,28 @@
             }
 
             .scraper-selection-actions .scraper-compact-btn {
-                width: 100%;
+                flex: 1 1 auto;
+                width: auto;
                 min-width: 0;
                 min-height: 34px;
-                padding: 0.36rem 0.12rem;
-                font-size: 0.66rem;
-                line-height: 1.15;
-                white-space: normal;
-                overflow-wrap: anywhere;
+                padding: 0.36rem 0.3rem;
+                font-size: 0.68rem;
+                line-height: 1.1;
+                /* 一行排下靠的是短标签（选区 / 移动 / 整理），文字本身不能再折。 */
+                white-space: nowrap;
             }
 
-            #scraper-inline-execute-btn {
-                grid-column: span 2;
+            /* 320~344px 的老窄机再收一档，七个按钮仍然排一行；
+               这是「一行」承诺的下限，再窄就只能折行了。 */
+            @media (max-width: 344px) {
+                .scraper-selection-actions {
+                    gap: 0.2rem;
+                }
+
+                .scraper-selection-actions .scraper-compact-btn {
+                    padding: 0.34rem 0.2rem;
+                    font-size: 0.62rem;
+                }
             }
 
             .scraper-browser-toolbar {
@@ -15492,6 +16505,162 @@
             .scraper-browser-panel {
                 --scraper-toolbar-control-height: 40px;
                 min-height: 440px;
+            }
+
+            /* 查重模式在手机上：空间几乎全被头部吃掉——标题占三行、四颗按钮各占一行，
+               结果区只剩两三行。这里压成「标题 + 范围（最多两行）」+「按钮单行横滑」，
+               退出按钮固定在标题右侧；文件记录压成「文件名一行 + 画质/大小一行」。 */
+            #page-scraper.is-duplicates-mode .scraper-browser-heading {
+                display: none;
+            }
+
+            #page-scraper.is-duplicates-mode .scraper-browser-panel {
+                min-height: 0;
+            }
+
+            .scraper-duplicates-panel {
+                max-height: min(40vh, 360px);
+                padding: 0.5rem 0.55rem;
+                gap: 0.4rem;
+            }
+
+            #page-scraper.is-duplicates-mode .scraper-duplicates-head {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) auto;
+                grid-template-areas:
+                    "heading exit"
+                    "actions actions";
+                align-items: center;
+                gap: 0.35rem 0.4rem;
+            }
+
+            #page-scraper.is-duplicates-mode .scraper-duplicates-heading {
+                grid-area: heading;
+                display: flex;
+                align-items: flex-start;
+                gap: 0.4rem;
+                min-width: 0;
+            }
+
+            /* 手机屏幕不放「Duplicates」这种装饰性小标题，省一行。 */
+            .scraper-duplicates-heading .scraper-panel-kicker {
+                display: none;
+            }
+
+            .scraper-duplicates-title {
+                flex: 0 0 auto;
+                font-size: 0.9rem;
+            }
+
+            .scraper-duplicates-meta {
+                min-width: 0;
+                margin-top: 0;
+                font-size: 0.7rem;
+                display: -webkit-box;
+                -webkit-line-clamp: 2;
+                -webkit-box-orient: vertical;
+                overflow: hidden;
+            }
+
+            .scraper-duplicates-exit {
+                grid-area: exit;
+                padding: 0.32rem 0.5rem;
+                font-size: 0.74rem;
+            }
+
+            .scraper-duplicates-actions {
+                grid-area: actions;
+                flex-wrap: nowrap;
+                justify-content: flex-start;
+                gap: 0.3rem;
+                margin-left: 0;
+                overflow-x: auto;
+                padding-bottom: 1px;
+                scrollbar-width: none;
+            }
+
+            .scraper-duplicates-actions::-webkit-scrollbar {
+                display: none;
+            }
+
+            .scraper-duplicates-actions .scraper-compact-btn {
+                flex: 0 0 auto;
+                padding: 0.32rem 0.45rem;
+                font-size: 0.74rem;
+                white-space: nowrap;
+            }
+
+            .scraper-duplicates-summary {
+                font-size: 0.76rem;
+            }
+
+            .scraper-duplicates-list {
+                gap: 0.4rem;
+            }
+
+            .scraper-dup-group {
+                padding: 0.45rem 0.5rem;
+            }
+
+            .scraper-dup-group-head {
+                gap: 0.25rem 0.35rem;
+                margin-bottom: 0.25rem;
+            }
+
+            .scraper-dup-group-label {
+                font-size: 0.8rem;
+            }
+
+            .scraper-dup-group-hint {
+                font-size: 0.7rem;
+            }
+
+            /* 一条记录原来要三行：文件名折两行、路径一行、右侧画质/大小再挤一行。
+               手机上文件名一行（超出省略）+「画质 · 大小 · SHA1」一行；路径不显示，
+               分组标题已经写明是哪部剧哪一集。 */
+            .scraper-dup-file {
+                flex-wrap: wrap;
+                align-items: center;
+                row-gap: 0.05rem;
+                padding: 0.26rem 0.3rem;
+            }
+
+            .scraper-dup-file-main {
+                flex: 1 1 0;
+                min-width: 0;
+            }
+
+            .scraper-dup-file-name {
+                display: block;
+                max-width: 100%;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                font-size: 0.8rem;
+            }
+
+            .scraper-dup-file-path {
+                display: none;
+            }
+
+            .scraper-dup-file-meta {
+                order: 4;
+                flex: 1 1 100%;
+                padding-left: 1.55rem;
+                font-size: 0.7rem;
+                white-space: nowrap;
+                overflow: hidden;
+            }
+
+            .scraper-dup-keep {
+                order: 3;
+                font-size: 0.66rem;
+            }
+
+            .scraper-selection-bar {
+                padding: 0.5rem 0.55rem;
+                margin-bottom: 0.55rem;
+                gap: 0.5rem;
             }
 
             .scraper-browser-heading {
@@ -15714,6 +16883,41 @@
             color: #64748b;
         }
 
+        html.theme-day .scraper-share-label,
+        html.theme-day .scraper-share-result-label,
+        html.theme-day .scraper-share-meta {
+            color: #475569;
+        }
+
+        html.theme-day .scraper-share-mode {
+            border-color: #dbe3ef;
+            background: #f8fafc;
+        }
+
+        html.theme-day .scraper-share-mode-text { color: #0f172a; }
+
+        html.theme-day .scraper-share-mode-text small { color: #64748b; }
+
+        html.theme-day .scraper-share-toggle-text,
+        html.theme-day .scraper-share-media-line,
+        html.theme-day .scraper-share-media-item {
+            color: #0f172a;
+        }
+
+        html.theme-day .scraper-share-toggle-text small,
+        html.theme-day .scraper-share-media-meta,
+        html.theme-day .scraper-share-media-hint,
+        html.theme-day .scraper-share-media-item small {
+            color: #64748b;
+        }
+
+        html.theme-day .scraper-share-media-item {
+            border-color: #dbe3ef;
+            background: #f8fafc;
+        }
+
+        html.theme-day .scraper-share-media-item:hover { background: #eef2f7; }
+
         html.theme-day .scraper-batch-row,
         html.theme-day .scraper-batch-search,
         html.theme-day .scraper-batch-result {
@@ -15874,6 +17078,21 @@
             background: #e0f2fe;
             border-color: #7dd3fc;
             color: #075985;
+        }
+
+        html.theme-day .scraper-selection-more-menu {
+            background: #ffffff;
+            border-color: #dbe3ef;
+            box-shadow: 0 18px 40px rgba(15, 23, 42, 0.16);
+        }
+
+        html.theme-day .scraper-menu-item {
+            color: #0f172a;
+        }
+
+        html.theme-day .scraper-menu-item:hover:not(:disabled) {
+            background: rgba(14, 116, 144, 0.1);
+            color: #0f172a;
         }
 
         html.theme-day .scraper-preview-row {
@@ -16109,24 +17328,31 @@
         #page-recommendation .rec-explore-layout {
             display: block;
         }
-        #page-recommendation .rec-workspace-card.is-explore .rec-explore-layout {
-            display: grid;
-            grid-template-columns: minmax(280px, 300px) minmax(0, 1fr);
-            gap: 1.1rem;
-            align-items: start;
-        }
         #page-recommendation .rec-results-panel {
             min-width: 0;
         }
         #page-recommendation .rec-content-header {
             display: flex;
-            align-items: flex-start;
+            flex-wrap: wrap;
+            align-items: center;
             justify-content: space-between;
-            gap: 1rem;
+            gap: 0.5rem 1rem;
             margin-bottom: 0.95rem;
         }
         #page-recommendation .rec-content-heading {
             min-width: 0;
+            flex: 1 1 auto;
+        }
+        /* 标题与加载状态同一行：加载状态若占右侧独立位置，显隐会把分类开关推来推去 */
+        #page-recommendation .rec-content-title-row {
+            display: flex;
+            align-items: center;
+            gap: 0.55rem;
+            min-width: 0;
+        }
+        #page-recommendation #recommendation-loading {
+            flex: 0 0 auto;
+            white-space: nowrap;
         }
         #page-recommendation .rec-content-title {
             color: #f8fafc;
@@ -16140,41 +17366,67 @@
             font-size: 0.78rem;
             line-height: 1.45;
         }
+        /* 内容头右侧的媒体类型开关：全页唯一一处，跟着当前片单走 */
+        #page-recommendation .rec-media-type {
+            display: inline-grid;
+            grid-auto-flow: column;
+            grid-auto-columns: minmax(2.85rem, auto);
+            flex: 0 0 auto;
+            gap: 0.2rem;
+            padding: 0.18rem;
+            border-radius: 0.72rem;
+            border: 1px solid rgba(51, 65, 85, 0.5);
+            background: rgba(2, 6, 23, 0.24);
+        }
+        #page-recommendation .rec-media-type.hidden,
+        #page-recommendation .rec-media-type-btn.hidden {
+            display: none;
+        }
+        #page-recommendation .rec-media-type-btn {
+            min-height: 1.9rem;
+            padding: 0 0.55rem;
+            border-radius: 0.58rem;
+            color: #94a3b8;
+            font-size: 0.74rem;
+            font-weight: 800;
+            white-space: nowrap;
+            transition: background-color 0.15s ease, color 0.15s ease;
+        }
+        #page-recommendation .rec-media-type-btn:hover {
+            color: #e2e8f0;
+        }
+        #page-recommendation .rec-media-type-btn.is-active {
+            background: rgba(14, 165, 233, 0.18);
+            color: #7dd3fc;
+        }
         #page-recommendation .rec-workspace-card.is-explore .rec-grid {
             grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
         }
         #page-recommendation .rec-explore-filters {
-            display: flex;
-            flex-direction: column;
-            gap: 0;
-            margin: 0;
+            display: none;
+            grid-template-columns: minmax(0, 1fr);
+            margin: 0 0 1rem;
             padding: 0;
             border-radius: 1rem;
             border: 1px solid rgba(51, 65, 85, 0.54);
             background: rgba(2, 6, 23, 0.24);
             box-shadow: inset 0 1px 0 rgba(148, 163, 184, 0.06);
             overflow: hidden;
-            overflow-y: auto;
-            scrollbar-width: thin;
+            animation: rec-filter-panel-in 0.18s ease;
         }
-        #page-recommendation .rec-explore-filters::-webkit-scrollbar {
-            width: 6px;
+        @keyframes rec-filter-panel-in {
+            from { opacity: 0; transform: translateY(-0.35rem); }
+            to { opacity: 1; transform: translateY(0); }
         }
-        #page-recommendation .rec-explore-filters::-webkit-scrollbar-thumb {
-            background: rgba(71, 85, 105, 0.9);
-            border-radius: 9999px;
-        }
-        #page-recommendation .rec-workspace-card.is-explore .rec-explore-filters {
-            position: sticky;
-            top: 1rem;
-            max-height: calc(100vh - 2rem);
+        #page-recommendation .rec-workspace-card.is-explore .rec-explore-filters.is-open {
+            display: grid;
         }
         #page-recommendation .rec-explore-panel-header {
             display: flex;
             align-items: flex-start;
             justify-content: space-between;
             gap: 0.8rem;
-            padding: 0.95rem 1rem;
+            padding: 0.85rem 1rem;
             border-bottom: 1px solid rgba(51, 65, 85, 0.42);
         }
         #page-recommendation .rec-explore-panel-title {
@@ -16190,17 +17442,37 @@
             line-height: 1.45;
         }
         #page-recommendation .rec-explore-panel-close {
-            display: none;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            min-height: 2rem;
+            padding: 0 0.78rem;
+            border-radius: 9999px;
+            border: 1px solid rgba(56, 189, 248, 0.22);
+            background: rgba(14, 165, 233, 0.1);
+            color: #7dd3fc;
+            font-size: 0.74rem;
+            font-weight: 800;
+        }
+        #page-recommendation .rec-explore-fields {
+            display: flex;
+            flex-direction: column;
+            gap: 0.7rem;
+            padding: 0 0.85rem 0.85rem;
         }
         #page-recommendation .rec-filter-section {
             display: flex;
             flex-direction: column;
             gap: 0.7rem;
-            padding: 0.95rem 1rem;
-            border-bottom: 1px solid rgba(51, 65, 85, 0.34);
+            margin: 0;
+            padding: 0.85rem;
+            border-radius: 0.85rem;
+            border: 1px solid rgba(51, 65, 85, 0.34);
+            background: rgba(15, 23, 42, 0.28);
         }
-        #page-recommendation .rec-filter-section:last-of-type {
-            border-bottom: 0;
+        #page-recommendation .rec-filter-section.hidden {
+            display: none;
         }
         #page-recommendation .rec-filter-section-title {
             color: #cbd5e1;
@@ -16212,8 +17484,19 @@
         #page-recommendation .rec-filter-fields,
         #page-recommendation .rec-filter-grid {
             display: grid;
-            grid-template-columns: 1fr;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 0.65rem;
+        }
+        #page-recommendation .rec-filter-grid-3 {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        #page-recommendation .rec-filter-grid-3 > .rec-filter-field:first-child {
+            grid-column: 1 / -1;
+        }
+        #page-recommendation .rec-year-quick {
+            display: flex;
+            flex-direction: column;
+            gap: 0.38rem;
         }
         #page-recommendation .rec-filter-field {
             display: flex;
@@ -16229,9 +17512,132 @@
         }
         #page-recommendation .rec-input-sm {
             width: 100%;
+            max-width: none;
             min-height: 2.35rem;
             padding: 0.45rem 0.7rem;
             border-radius: 0.72rem;
+        }
+        /* 筛选面板里的下拉跟同列输入框同宽，否则「具体年份 / 原始语言」只有文字宽，
+           窄屏下还会被 .rec-search-select 的 4.6rem 上限截断（「全部语言」只剩「全部语」） */
+        #page-recommendation .rec-filter-field > .rec-search-select {
+            width: 100%;
+            max-width: none;
+        }
+        /* 评分 / 投票数：双端滑动的区间条。两条 input[type=range] 叠在一起，
+           轨道本身不吃鼠标（pointer-events:none），只有滑块头能拖，这样上下两条互不挡。 */
+        #page-recommendation .rec-range-field {
+            --rec-range-thumb: 1.1rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.2rem;
+            min-width: 0;
+        }
+        #page-recommendation .rec-range-field-head {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 0.5rem;
+        }
+        #page-recommendation .rec-range-value {
+            color: #7dd3fc;
+            font-size: 0.72rem;
+            font-weight: 800;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+        #page-recommendation .rec-dual-range {
+            position: relative;
+            height: 2.1rem;
+        }
+        #page-recommendation .rec-dual-range-track {
+            position: absolute;
+            top: 50%;
+            left: calc(var(--rec-range-thumb) / 2);
+            right: calc(var(--rec-range-thumb) / 2);
+            height: 0.42rem;
+            transform: translateY(-50%);
+            border-radius: 9999px;
+            background: rgba(51, 65, 85, 0.72);
+        }
+        #page-recommendation .rec-dual-range-fill {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            border-radius: 9999px;
+            background: linear-gradient(90deg, #0284c7, #38bdf8);
+        }
+        /* 两端都在头尾 = 没设条件，填充压暗，别让人以为已经筛过 */
+        #page-recommendation .rec-dual-range-fill.is-idle {
+            background: rgba(56, 189, 248, 0.35);
+        }
+        #page-recommendation .rec-dual-range-input {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            background: transparent;
+            -webkit-appearance: none;
+            appearance: none;
+            pointer-events: none;
+        }
+        #page-recommendation .rec-dual-range-input:focus {
+            outline: none;
+        }
+        #page-recommendation .rec-dual-range-input::-webkit-slider-runnable-track {
+            height: 100%;
+            background: transparent;
+        }
+        #page-recommendation .rec-dual-range-input::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            pointer-events: auto;
+            width: var(--rec-range-thumb);
+            height: var(--rec-range-thumb);
+            border-radius: 9999px;
+            border: 2px solid #0ea5e9;
+            background: #7dd3fc;
+            box-shadow: 0 2px 6px rgba(2, 6, 23, 0.55);
+            cursor: grab;
+        }
+        #page-recommendation .rec-dual-range-input:focus-visible::-webkit-slider-thumb {
+            box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.35);
+        }
+        #page-recommendation .rec-dual-range-input::-moz-range-track {
+            height: 100%;
+            background: transparent;
+            border: 0;
+        }
+        #page-recommendation .rec-dual-range-input::-moz-range-thumb {
+            pointer-events: auto;
+            width: var(--rec-range-thumb);
+            height: var(--rec-range-thumb);
+            border-radius: 9999px;
+            border: 2px solid #0ea5e9;
+            background: #7dd3fc;
+            box-shadow: 0 2px 6px rgba(2, 6, 23, 0.55);
+            cursor: grab;
+        }
+        /* 刻度用 margin 而不是 padding 收缩：绝对定位子元素的百分比是按包含块的 padding box 算的，
+           用 padding 会让刻度整体右移半个滑块。 */
+        #page-recommendation .rec-dual-range-ticks {
+            position: relative;
+            height: 0.85rem;
+            margin: 0 calc(var(--rec-range-thumb) / 2);
+            color: #64748b;
+            font-size: 0.64rem;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            line-height: 1;
+        }
+        #page-recommendation .rec-dual-range-ticks > span {
+            position: absolute;
+            top: 0;
+            left: var(--rec-tick-at, 0%);
+            transform: translateX(-50%);
+            white-space: nowrap;
         }
         #page-recommendation .rec-range-inputs {
             display: grid;
@@ -16270,17 +17676,121 @@
             background: rgba(14, 165, 233, 0.18);
             color: #7dd3fc;
         }
+        #page-recommendation .rec-filter-checkbox {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            min-height: 2.2rem;
+            padding: 0.35rem 0.6rem;
+            border-radius: 0.72rem;
+            border: 1px dashed rgba(51, 65, 85, 0.55);
+            color: #cbd5e1;
+            font-size: 0.76rem;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        #page-recommendation .rec-filter-checkbox input {
+            width: 0.95rem;
+            height: 0.95rem;
+            accent-color: #0ea5e9;
+            cursor: pointer;
+        }
+        #page-recommendation .rec-segmented {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.2rem;
+            padding: 0.18rem;
+            border-radius: 0.72rem;
+            border: 1px solid rgba(51, 65, 85, 0.5);
+            background: rgba(2, 6, 23, 0.24);
+        }
+        #page-recommendation .rec-segmented-btn {
+            min-height: 1.9rem;
+            border-radius: 0.58rem;
+            color: #94a3b8;
+            font-size: 0.74rem;
+            font-weight: 800;
+        }
+        #page-recommendation .rec-segmented-btn.is-active {
+            background: rgba(14, 165, 233, 0.18);
+            color: #7dd3fc;
+        }
+        #page-recommendation .rec-keyword-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.35rem;
+        }
+        #page-recommendation .rec-keyword-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.25rem;
+            padding: 0.22rem 0.3rem 0.22rem 0.6rem;
+            border-radius: 9999px;
+            border: 1px solid rgba(56, 189, 248, 0.45);
+            background: rgba(14, 165, 233, 0.16);
+            color: #7dd3fc;
+            font-size: 0.72rem;
+            font-weight: 700;
+        }
+        #page-recommendation .rec-keyword-chip-remove {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 1.1rem;
+            height: 1.1rem;
+            border-radius: 9999px;
+            color: inherit;
+            font-size: 0.9rem;
+            line-height: 1;
+            opacity: 0.75;
+        }
+        #page-recommendation .rec-keyword-chip-remove:hover {
+            opacity: 1;
+            background: rgba(56, 189, 248, 0.22);
+        }
+        #page-recommendation .rec-keyword-suggest {
+            display: flex;
+            flex-direction: column;
+            gap: 0.15rem;
+            max-height: 11rem;
+            overflow-y: auto;
+            padding: 0.25rem;
+            border-radius: 0.72rem;
+            border: 1px solid rgba(51, 65, 85, 0.55);
+            background: rgba(2, 6, 23, 0.6);
+        }
+        #page-recommendation .rec-keyword-suggest.hidden {
+            display: none;
+        }
+        #page-recommendation .rec-keyword-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5rem;
+            padding: 0.4rem 0.55rem;
+            border-radius: 0.55rem;
+            color: #cbd5e1;
+            font-size: 0.76rem;
+            text-align: left;
+        }
+        #page-recommendation .rec-keyword-item:hover {
+            background: rgba(14, 165, 233, 0.14);
+            color: #e0f2fe;
+        }
+        #page-recommendation .rec-keyword-item.is-added {
+            color: #64748b;
+            cursor: default;
+        }
+        #page-recommendation .rec-keyword-added {
+            font-size: 0.66rem;
+            color: #38bdf8;
+        }
         #page-recommendation .rec-explore-panel-actions {
             display: grid;
-            position: sticky;
-            bottom: 0;
-            z-index: 2;
             grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
             gap: 0.65rem;
-            padding: 0.95rem 1rem;
+            padding: 0.85rem 1rem;
             border-top: 1px solid rgba(51, 65, 85, 0.38);
-            background: rgba(2, 6, 23, 0.96);
-            backdrop-filter: blur(10px);
         }
         #page-recommendation .rec-explore-panel-reset,
         #page-recommendation .rec-explore-panel-apply {
@@ -16298,14 +17808,117 @@
             background: rgba(15, 23, 42, 0.52);
             color: #cbd5e1;
         }
-        #page-recommendation .rec-apply-label-mobile {
-            display: none;
-        }
         #page-recommendation .rec-explore-quickbar {
             display: none;
+            grid-template-columns: minmax(10rem, 0.9fr) minmax(9rem, 1fr) auto;
+            gap: 0.5rem;
+            align-items: center;
+            margin-bottom: 0.9rem;
+            padding: 0.5rem;
+            border-radius: 0.95rem;
+            border: 1px solid rgba(51, 65, 85, 0.38);
+            background: rgba(15, 23, 42, 0.28);
         }
-        #page-recommendation .rec-explore-backdrop {
+        #page-recommendation .rec-workspace-card.is-explore .rec-explore-quickbar {
+            display: grid;
+        }
+        #page-recommendation .rec-quick-type {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.25rem;
+            padding: 0.18rem;
+            border-radius: 0.8rem;
+            border: 1px solid rgba(51, 65, 85, 0.44);
+            background: rgba(2, 6, 23, 0.22);
+        }
+        #page-recommendation .rec-quick-type-btn {
+            min-width: 0;
+            min-height: 2.1rem;
+            padding: 0 0.45rem;
+            border-radius: 0.62rem;
+            color: #94a3b8;
+            font-size: 0.78rem;
+            font-weight: 800;
+            white-space: nowrap;
+        }
+        #page-recommendation .rec-quick-type-btn.is-active {
+            background: rgba(14, 165, 233, 0.16);
+            color: #7dd3fc;
+        }
+        #page-recommendation .rec-quick-sort {
+            width: 100%;
+            min-height: 2.35rem !important;
+            border-radius: 0.78rem;
+        }
+        #page-recommendation .rec-filter-toggle-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.35rem;
+            min-width: 5.4rem;
+            min-height: 2.35rem;
+            padding: 0 0.85rem;
+            border-radius: 0.78rem;
+            border: 1px solid rgba(56, 189, 248, 0.28);
+            background: rgba(14, 165, 233, 0.14);
+            color: #7dd3fc;
+            font-size: 0.82rem;
+            font-weight: 850;
+            white-space: nowrap;
+            transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+        #page-recommendation .rec-filter-toggle-btn:hover {
+            background: rgba(14, 165, 233, 0.2);
+            color: #bae6fd;
+        }
+        #page-recommendation .rec-filter-toggle-btn[aria-expanded="true"] {
+            border-color: rgba(56, 189, 248, 0.5);
+            background: rgba(14, 165, 233, 0.22);
+            color: #bae6fd;
+        }
+        #page-recommendation .rec-filter-count {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 1.15rem;
+            height: 1.15rem;
+            margin-left: 0.05rem;
+            padding: 0 0.28rem;
+            border-radius: 9999px;
+            background: rgba(56, 189, 248, 0.3);
+            color: #e0f2fe;
+            font-size: 0.68rem;
+            font-weight: 850;
+            line-height: 1;
+        }
+        #page-recommendation .rec-filter-count.hidden {
             display: none;
+        }
+        #page-recommendation .rec-filter-caret {
+            width: 0.85rem;
+            height: 0.85rem;
+            flex-shrink: 0;
+            transition: transform 0.18s ease;
+        }
+        #page-recommendation .rec-filter-toggle-btn[aria-expanded="true"] .rec-filter-caret {
+            transform: rotate(180deg);
+        }
+        @media (min-width: 900px) {
+            /* 面板本身只排「标题 / 分区容器 / 底部按钮」三行，
+               分区内部由 .rec-explore-fields 的多列瀑布流负责（见下方 900px 断点）。 */
+            #page-recommendation .rec-workspace-card.is-explore .rec-explore-filters.is-open {
+                grid-template-columns: minmax(0, 1fr);
+            }
+            #page-recommendation .rec-explore-panel-actions {
+                display: flex;
+                justify-content: flex-end;
+                gap: 0.6rem;
+            }
+            #page-recommendation .rec-explore-panel-reset,
+            #page-recommendation .rec-explore-panel-apply {
+                width: auto;
+                min-width: 7.5rem;
+            }
         }
 
         html.theme-day #page-recommendation {
@@ -16344,6 +17957,65 @@
         html.theme-day #page-recommendation .rec-explore-panel-actions {
             border-color: rgba(203, 213, 225, 0.72);
         }
+        html.theme-day #page-recommendation .rec-filter-section {
+            background: rgba(255, 255, 255, 0.68);
+        }
+        html.theme-day #page-recommendation .rec-filter-checkbox {
+            border-color: rgba(182, 198, 219, 0.8);
+            color: #475569;
+        }
+        html.theme-day #page-recommendation .rec-dual-range-track {
+            background: rgba(148, 163, 184, 0.55);
+        }
+        html.theme-day #page-recommendation .rec-range-value {
+            color: #0369a1;
+        }
+        html.theme-day #page-recommendation .rec-dual-range-ticks {
+            color: #94a3b8;
+        }
+        html.theme-day #page-recommendation .rec-dual-range-input::-webkit-slider-thumb {
+            border-color: #0369a1;
+            background: #0284c7;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
+        }
+        html.theme-day #page-recommendation .rec-dual-range-input::-moz-range-thumb {
+            border-color: #0369a1;
+            background: #0284c7;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
+        }
+        html.theme-day #page-recommendation .rec-segmented {
+            border-color: rgba(182, 198, 219, 0.7);
+            background: rgba(241, 245, 249, 0.9);
+        }
+        html.theme-day #page-recommendation .rec-segmented-btn {
+            color: #64748b;
+        }
+        html.theme-day #page-recommendation .rec-segmented-btn.is-active {
+            background: rgba(14, 165, 233, 0.14);
+            color: #0369a1;
+        }
+        html.theme-day #page-recommendation .rec-keyword-chip {
+            border-color: rgba(14, 165, 233, 0.34);
+            background: rgba(224, 242, 254, 0.85);
+            color: #0369a1;
+        }
+        html.theme-day #page-recommendation .rec-keyword-suggest {
+            border-color: rgba(182, 198, 219, 0.7);
+            background: rgba(255, 255, 255, 0.96);
+        }
+        html.theme-day #page-recommendation .rec-keyword-item {
+            color: #334155;
+        }
+        html.theme-day #page-recommendation .rec-keyword-item:hover {
+            background: rgba(14, 165, 233, 0.1);
+            color: #0f172a;
+        }
+        html.theme-day #page-recommendation .rec-keyword-item.is-added {
+            color: #94a3b8;
+        }
+        html.theme-day #page-recommendation .rec-keyword-added {
+            color: #0284c7;
+        }
         html.theme-day #page-recommendation .rec-filter-section-title {
             color: #334155;
         }
@@ -16365,8 +18037,53 @@
             background: rgba(14, 165, 233, 0.12);
             color: #0369a1;
         }
-        html.theme-day #page-recommendation .rec-explore-panel-actions {
-            background: rgba(255, 255, 255, 0.96);
+        html.theme-day #page-recommendation .rec-quick-type {
+            border-color: rgba(182, 198, 219, 0.65);
+            background: rgba(241, 245, 249, 0.92);
+        }
+        html.theme-day #page-recommendation .rec-quick-type-btn {
+            color: #64748b;
+        }
+        html.theme-day #page-recommendation .rec-quick-type-btn.is-active {
+            background: rgba(14, 165, 233, 0.12);
+            color: #0369a1;
+        }
+        html.theme-day #page-recommendation .rec-media-type {
+            border-color: rgba(182, 198, 219, 0.65);
+            background: rgba(241, 245, 249, 0.92);
+        }
+        html.theme-day #page-recommendation .rec-media-type-btn {
+            color: #64748b;
+        }
+        html.theme-day #page-recommendation .rec-media-type-btn:hover {
+            color: #0f172a;
+        }
+        html.theme-day #page-recommendation .rec-media-type-btn.is-active {
+            background: rgba(14, 165, 233, 0.12);
+            color: #0369a1;
+        }
+        html.theme-day #page-recommendation .rec-explore-quickbar {
+            border-color: rgba(182, 198, 219, 0.6);
+            background: rgba(248, 250, 252, 0.8);
+        }
+        html.theme-day #page-recommendation .rec-filter-toggle-btn {
+            border-color: rgba(14, 165, 233, 0.28);
+            background: rgba(224, 242, 254, 0.8);
+            color: #0369a1;
+        }
+        html.theme-day #page-recommendation .rec-filter-toggle-btn:hover,
+        html.theme-day #page-recommendation .rec-filter-toggle-btn[aria-expanded="true"] {
+            background: rgba(186, 230, 253, 0.9);
+            color: #075985;
+        }
+        html.theme-day #page-recommendation .rec-explore-panel-close {
+            border-color: rgba(14, 165, 233, 0.24);
+            background: rgba(224, 242, 254, 0.82);
+            color: #0369a1;
+        }
+        html.theme-day #page-recommendation .rec-filter-count {
+            background: rgba(14, 165, 233, 0.18);
+            color: #075985;
         }
         html.theme-day #page-recommendation .rec-explore-panel-reset {
             border-color: rgba(182, 198, 219, 0.72);
@@ -16374,12 +18091,41 @@
             color: #475569;
         }
 
-        @media (max-width: 1180px) {
-            body.rec-explore-drawer-open {
-                overflow: hidden;
+        /* 桌面端：筛选分区按两列瀑布流排布，避免一整列纵向拖到屏幕外 */
+        @media (min-width: 900px) {
+            #page-recommendation .rec-explore-fields {
+                display: block;
+                column-count: 2;
+                column-gap: 0.7rem;
             }
+            #page-recommendation .rec-explore-fields > .rec-filter-section {
+                break-inside: avoid;
+                page-break-inside: avoid;
+                margin: 0 0 0.7rem;
+            }
+            #page-recommendation .rec-filter-grid-3 {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
+            #page-recommendation .rec-filter-grid-3 > .rec-filter-field:first-child {
+                grid-column: auto;
+            }
+            #page-recommendation .rec-year-quick {
+                flex-direction: row;
+                flex-wrap: wrap;
+            }
+            #page-recommendation .rec-year-quick > .rec-decade-chips {
+                display: contents;
+            }
+        }
+
+        @media (min-width: 1500px) {
+            #page-recommendation .rec-explore-fields {
+                column-count: 3;
+            }
+        }
+
+        @media (max-width: 1180px) {
             #page-recommendation {
-                --rec-explore-drawer-clearance: calc(5.65rem + env(safe-area-inset-bottom, 0px));
                 gap: 0.7rem;
             }
             #page-recommendation .rec-mode-nav-card {
@@ -16404,67 +18150,23 @@
                 padding: 0.78rem;
                 border-radius: 1rem;
             }
-            #page-recommendation .rec-workspace-card.is-explore .rec-explore-layout {
-                display: block;
-            }
             #page-recommendation .rec-explore-quickbar {
-                display: grid;
-                grid-template-columns: minmax(10rem, 1.15fr) minmax(9rem, 1fr) auto;
+                grid-template-columns: minmax(8rem, 1fr) minmax(7.5rem, 1fr) auto;
                 gap: 0.45rem;
-                align-items: center;
                 margin-bottom: 0.85rem;
-                padding: 0.5rem;
-                border-radius: 0.95rem;
-                border: 1px solid rgba(51, 65, 85, 0.38);
-                background: rgba(15, 23, 42, 0.28);
             }
-            #page-recommendation .rec-quick-type {
-                display: grid;
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 0.25rem;
-                padding: 0.18rem;
-                border-radius: 0.8rem;
-                border: 1px solid rgba(51, 65, 85, 0.44);
-                background: rgba(2, 6, 23, 0.22);
-            }
-            #page-recommendation .rec-quick-type-btn {
-                min-width: 0;
-                min-height: 2.1rem;
-                padding: 0 0.45rem;
-                border-radius: 0.62rem;
-                color: #94a3b8;
-                font-size: 0.78rem;
-                font-weight: 800;
-                white-space: nowrap;
-            }
-            #page-recommendation .rec-quick-type-btn.is-active {
-                background: rgba(14, 165, 233, 0.16);
-                color: #7dd3fc;
-            }
-            #page-recommendation .rec-quick-sort,
-            #page-recommendation .rec-filter-drawer-btn {
-                width: 100%;
+            #page-recommendation .rec-quick-sort {
                 min-height: 2.46rem !important;
-                padding-top: 0 !important;
-                padding-bottom: 0 !important;
-                border-radius: 0.78rem;
                 font-size: 0.82rem !important;
             }
-            #page-recommendation .rec-filter-drawer-btn {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
+            #page-recommendation .rec-filter-toggle-btn {
                 min-width: 4.85rem;
-                padding-left: 0.72rem;
-                padding-right: 0.72rem;
-                border: 1px solid rgba(56, 189, 248, 0.28);
-                background: rgba(14, 165, 233, 0.14);
-                color: #7dd3fc;
-                font-weight: 850;
-                white-space: nowrap;
+                min-height: 2.46rem;
+                padding: 0 0.72rem;
+                font-size: 0.8rem;
             }
             #page-recommendation .rec-filter-count {
-                color: inherit;
+                background: rgba(56, 189, 248, 0.26);
             }
             #page-recommendation .rec-content-header {
                 margin-bottom: 0.7rem;
@@ -16480,69 +18182,18 @@
                 grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
                 gap: 0.75rem;
             }
-            #page-recommendation .rec-explore-backdrop {
-                position: fixed;
-                inset: 0;
-                display: block;
-                z-index: 56;
-                background: rgba(2, 6, 23, 0.48);
-                backdrop-filter: blur(7px);
-            }
-            #page-recommendation .rec-explore-backdrop.hidden {
-                display: none;
-            }
-            #page-recommendation .rec-explore-filters {
-                position: fixed !important;
-                left: 0.72rem;
-                right: 0.72rem;
-                bottom: var(--rec-explore-drawer-clearance);
-                z-index: 57;
-                max-height: min(72svh, 35rem);
-                border-radius: 1.15rem;
-                transform: translateY(calc(100% + 6.2rem));
-                transition: transform 0.22s ease, opacity 0.22s ease;
-                opacity: 0;
-                pointer-events: none;
-                overflow-y: auto;
-                -webkit-overflow-scrolling: touch;
-            }
-            #page-recommendation .rec-explore-filters.is-mobile-open {
-                transform: translateY(0);
-                opacity: 1;
-                pointer-events: auto;
-            }
             #page-recommendation .rec-explore-panel-header {
-                position: sticky;
-                top: 0;
-                z-index: 2;
-                padding: 0.95rem 1rem 0.8rem;
-                background: rgba(15, 23, 42, 0.98);
+                padding: 0.8rem 1rem 0.7rem;
             }
-            #page-recommendation .rec-explore-panel-close {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                min-height: 2rem;
-                padding: 0 0.78rem;
-                border-radius: 9999px;
-                border: 1px solid rgba(56, 189, 248, 0.22);
-                background: rgba(14, 165, 233, 0.1);
-                color: #7dd3fc;
-                font-size: 0.74rem;
-                font-weight: 800;
-            }
-            #page-recommendation .rec-filter-desktop-only {
-                display: none;
+            #page-recommendation .rec-explore-fields {
+                padding: 0 0.7rem 0.7rem;
             }
             #page-recommendation .rec-filter-section {
-                padding: 0.85rem 1rem;
+                margin: 0;
+                padding: 0.78rem;
             }
             #page-recommendation .rec-filter-section-title {
                 font-size: 0.68rem;
-            }
-            #page-recommendation .rec-filter-grid {
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 0.55rem;
             }
             #page-recommendation .rec-search-select,
             #page-recommendation .rec-input-sm {
@@ -16562,12 +18213,8 @@
                 font-size: 0.76rem;
             }
             #page-recommendation .rec-explore-panel-actions {
-                position: sticky;
-                bottom: 0;
-                z-index: 2;
                 grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
-                padding: 0.72rem 1rem calc(0.86rem + env(safe-area-inset-bottom, 0px));
-                background: rgba(15, 23, 42, 0.98);
+                padding: 0.72rem 0.7rem;
             }
             #page-recommendation .rec-explore-panel-reset,
             #page-recommendation .rec-explore-panel-apply {
@@ -16576,40 +18223,8 @@
                 padding-bottom: 0 !important;
                 font-size: 0.84rem !important;
             }
-            #page-recommendation .rec-apply-label-desktop {
-                display: none;
-            }
-            #page-recommendation .rec-apply-label-mobile {
-                display: inline;
-            }
-            html.theme-day #page-recommendation .rec-explore-quickbar {
-                border-color: rgba(182, 198, 219, 0.6);
-                background: rgba(248, 250, 252, 0.8);
-            }
-            html.theme-day #page-recommendation .rec-quick-type {
-                border-color: rgba(182, 198, 219, 0.65);
-                background: rgba(241, 245, 249, 0.92);
-            }
-            html.theme-day #page-recommendation .rec-quick-type-btn {
-                color: #64748b;
-            }
-            html.theme-day #page-recommendation .rec-quick-type-btn.is-active {
-                background: rgba(14, 165, 233, 0.12);
-                color: #0369a1;
-            }
-            html.theme-day #page-recommendation .rec-filter-drawer-btn {
-                border-color: rgba(14, 165, 233, 0.28);
-                background: rgba(224, 242, 254, 0.8);
-                color: #0369a1;
-            }
-            html.theme-day #page-recommendation .rec-explore-panel-header,
-            html.theme-day #page-recommendation .rec-explore-panel-actions {
-                background: rgba(255, 255, 255, 0.98);
-            }
-            html.theme-day #page-recommendation .rec-explore-panel-close {
-                border-color: rgba(14, 165, 233, 0.24);
-                background: rgba(224, 242, 254, 0.82);
-                color: #0369a1;
+            html.theme-day #page-recommendation .rec-explore-panel-header {
+                background: transparent;
             }
         }
 
@@ -16629,17 +18244,21 @@
                 padding: 0.78rem;
             }
             #page-recommendation .rec-explore-quickbar {
-                grid-template-columns: minmax(6.5rem, 0.95fr) minmax(6.7rem, 1fr) auto;
+                grid-template-columns: minmax(5.6rem, 1fr) minmax(6.4rem, 1fr) auto;
             }
             #page-recommendation .rec-quick-type-btn {
                 min-height: 2.1rem;
                 padding: 0 0.45rem;
                 font-size: 0.78rem;
             }
-            #page-recommendation .rec-quick-sort,
-            #page-recommendation .rec-filter-drawer-btn {
+            #page-recommendation .rec-quick-sort {
                 min-height: 2.46rem !important;
                 font-size: 0.82rem !important;
+            }
+            #page-recommendation .rec-filter-toggle-btn {
+                min-width: 4.4rem;
+                padding: 0 0.6rem;
+                font-size: 0.78rem;
             }
             #page-recommendation .rec-content-header {
                 margin-bottom: 0.7rem;
@@ -16650,12 +18269,24 @@
             #page-recommendation .rec-content-subtitle {
                 font-size: 0.72rem;
             }
+            #page-recommendation .rec-media-type {
+                grid-auto-columns: minmax(2.6rem, auto);
+            }
+            #page-recommendation .rec-media-type-btn {
+                min-height: 2.05rem;
+                padding: 0 0.5rem;
+                font-size: 0.76rem;
+            }
             #page-recommendation .rec-workspace-card.is-explore .rec-grid {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 0.65rem;
             }
+            #page-recommendation .rec-explore-fields {
+                padding: 0 0.7rem 0.7rem;
+            }
             #page-recommendation .rec-filter-section {
-                padding: 0.85rem 1rem;
+                margin: 0;
+                padding: 0.78rem;
             }
             #page-recommendation .rec-filter-section-title {
                 font-size: 0.68rem;
@@ -16676,6 +18307,121 @@
             #page-recommendation .rec-explore-panel-apply {
                 min-height: 2.55rem !important;
                 font-size: 0.84rem !important;
+            }
+        }
+
+        /* 窄屏（≤639.98px）：排序下拉单独占一行。
+           原来和「电影/剧集」「筛选」挤一行，被 .rec-search-select 的 4.6rem 宽度上限压到 74px，
+           「最热门」三个字都放不下（更别说「评分人数最多」），而这一格明明还有几十像素空着。 */
+        @media (max-width: 639.98px) {
+            #page-recommendation .rec-explore-quickbar {
+                grid-template-columns: minmax(0, 1fr) auto;
+            }
+            #page-recommendation .rec-quick-type {
+                grid-area: 1 / 1 / 2 / 2;
+            }
+            #page-recommendation .rec-filter-toggle-btn {
+                grid-area: 1 / 2 / 2 / 3;
+            }
+            #page-recommendation .rec-quick-sort {
+                grid-area: 2 / 1 / 3 / 3;
+                width: 100%;
+                max-width: none;
+            }
+            /* 拇指按手机触控放大一点，不然两根滑轨叠在一起时抓不准 */
+            #page-recommendation .rec-range-field {
+                --rec-range-thumb: 1.35rem;
+            }
+            #page-recommendation .rec-dual-range {
+                height: 2.5rem;
+            }
+            #page-recommendation .rec-dual-range-ticks {
+                font-size: 0.68rem;
+            }
+        }
+
+        /* 竖屏 / 单列（≤899.98px）：筛选面板只保留一层圆角。
+           之前每个分区都是一张 0.85rem 圆角的卡片，套在 1rem 圆角的面板里，
+           加上 header 的负外边距，标题被顶到面板边框上、三处左缩进互不相同。
+           这里把分区压平成一列「细线分隔的小节」，左右缩进与标题统一为 0.9rem。 */
+        @media (max-width: 899.98px) {
+            /* 面板嵌在工作区卡片里，内层圆角要比外层小一档，否则两层 1rem 圆角撞在一起 */
+            #page-recommendation .rec-explore-filters {
+                border-radius: 0.85rem;
+            }
+            #page-recommendation .rec-explore-panel-header {
+                position: static;
+                margin: 0;
+                padding: 0.85rem 0.9rem 0.7rem;
+                background: transparent;
+            }
+            #page-recommendation .rec-explore-panel-title {
+                font-size: 0.9rem;
+                line-height: 1.2;
+            }
+            #page-recommendation .rec-explore-panel-subtitle {
+                margin-top: 0.16rem;
+                font-size: 0.73rem;
+            }
+            #page-recommendation .rec-explore-panel-close {
+                align-self: center;
+                min-height: 1.9rem;
+                padding: 0 0.72rem;
+                font-size: 0.72rem;
+            }
+            #page-recommendation .rec-explore-fields {
+                gap: 0;
+                padding: 0.8rem 0.9rem 0.9rem;
+            }
+            #page-recommendation .rec-filter-section,
+            html.theme-day #page-recommendation .rec-filter-section {
+                margin: 0;
+                padding: 0.9rem 0;
+                border: 0;
+                border-radius: 0;
+                background: transparent;
+            }
+            #page-recommendation .rec-filter-section:first-child {
+                padding-top: 0;
+            }
+            #page-recommendation .rec-filter-section + .rec-filter-section {
+                border-top: 1px solid rgba(51, 65, 85, 0.34);
+            }
+            html.theme-day #page-recommendation .rec-filter-section + .rec-filter-section {
+                border-top-color: rgba(203, 213, 225, 0.92);
+            }
+            #page-recommendation .rec-filter-section-title {
+                font-size: 0.7rem;
+                letter-spacing: 0.04em;
+            }
+            #page-recommendation .rec-filter-label {
+                font-size: 0.7rem;
+                letter-spacing: 0.01em;
+            }
+            html.theme-day #page-recommendation .rec-filter-label {
+                color: #475569;
+            }
+            html:not(.theme-day) #page-recommendation .rec-filter-label {
+                color: #94a3b8;
+            }
+            /* 快捷选择：四列等宽。8 个年代正好两行，不再 6+2 参差；近 N 年也正好一行。 */
+            #page-recommendation .rec-decade-chips {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 0.4rem;
+                overflow: visible;
+                padding-bottom: 0;
+            }
+            #page-recommendation .rec-decade-chips .rec-genre-chip {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                min-height: 2.1rem;
+                padding: 0 0.2rem;
+                font-size: 0.78rem;
+            }
+            #page-recommendation .rec-explore-panel-actions {
+                padding: 0.72rem 0.9rem calc(0.72rem + env(safe-area-inset-bottom, 0px));
             }
         }
 

@@ -9,13 +9,10 @@
                         <svg viewBox="0 0 20 20" fill="currentColor" class="rec-tab-icon"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
                         本周热榜
                     </button>
-                    <button onclick="loadRecommendationPopular('movie')" class="rec-tab-btn" data-rec-tab="popular-movie">
-                        <svg viewBox="0 0 20 20" fill="currentColor" class="rec-tab-icon"><path fill-rule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm3 2h6v4H7V5zm8 8v2h1V5h-1v2h-2V5H9v2H7V5H6v10h1v-2h2v2h2v-2h2v2h1z" clip-rule="evenodd"/></svg>
-                        热门电影
-                    </button>
-                    <button onclick="loadRecommendationPopular('tv')" class="rec-tab-btn" data-rec-tab="popular-tv">
-                        <svg viewBox="0 0 20 20" fill="currentColor" class="rec-tab-icon"><path fill-rule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm1 10a1 1 0 011-1h1a1 1 0 110 2H6a1 1 0 01-1-1zm5-1a1 1 0 100 2h3a1 1 0 100-2H10z" clip-rule="evenodd"/></svg>
-                        热门剧集
+                    <!-- 热门只有一份片单，电影/剧集交给内容头的类型开关，不再在顶部拆两个标签页 -->
+                    <button onclick="showRecommendationPopular()" class="rec-tab-btn" data-rec-tab="popular">
+                        <svg viewBox="0 0 20 20" fill="currentColor" class="rec-tab-icon"><path fill-rule="evenodd" d="M12 7a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0V8.414l-4.293 4.293a1 1 0 01-1.414 0L8 10.414l-4.293 4.293a1 1 0 01-1.414-1.414l5-5a1 1 0 011.414 0L11 10.586 14.586 7H12z" clip-rule="evenodd"/></svg>
+                        热门
                     </button>
                     <button onclick="showRecommendationExplore()" class="rec-tab-btn" data-rec-tab="explore">
                         <svg viewBox="0 0 20 20" fill="currentColor" class="rec-tab-icon"><path fill-rule="evenodd" d="M8 4a4 4 0 100 8 4 4 0 000-8zM2 8a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z" clip-rule="evenodd"/></svg>
@@ -38,125 +35,198 @@
                                 <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
                             </button>
                         </div>
-                        <select id="recommendation-media-type" class="rec-search-select">
-                            <option value="all">全部</option>
-                            <option value="movie">电影</option>
-                            <option value="tv">剧集</option>
-                        </select>
                         <button onclick="searchRecommendationTmdb()" class="rec-search-btn">搜索</button>
                     </div>
                 </div>
 
-                <div id="rec-explore-mobile-quickbar" class="rec-explore-quickbar hidden">
+                <div id="rec-explore-quickbar" class="rec-explore-quickbar">
                     <div class="rec-quick-type" role="group" aria-label="媒体类型">
                         <button id="rec-explore-media-movie" type="button" class="rec-quick-type-btn is-active" onclick="setExploreMediaType('movie', true)" aria-pressed="true">电影</button>
                         <button id="rec-explore-media-tv" type="button" class="rec-quick-type-btn" onclick="setExploreMediaType('tv', true)" aria-pressed="false">剧集</button>
                     </div>
-                    <select id="rec-explore-sort-mobile" class="rec-search-select rec-quick-sort" onchange="setExploreSort(this.value, true)">
+                    <select id="rec-explore-sort" class="rec-search-select rec-quick-sort" onchange="setExploreSort(this.value, true)">
                         <option value="popularity.desc">最热门</option>
                         <option value="vote_average.desc">最高评分</option>
                         <option value="primary_release_date.desc">最新上映</option>
                     </select>
-                    <button id="rec-explore-drawer-toggle" type="button" class="rec-filter-drawer-btn" onclick="openExploreFiltersDrawer()" aria-expanded="false" aria-controls="rec-explore-filters">
-                        筛选<span id="rec-explore-mobile-count" class="rec-filter-count hidden">0</span>
+                    <button id="rec-explore-filter-toggle" type="button" class="rec-filter-toggle-btn" onclick="toggleExploreFiltersPanel()" aria-expanded="false" aria-controls="rec-explore-filters">
+                        筛选<span id="rec-explore-filter-count" class="rec-filter-count hidden">0</span>
+                        <svg class="rec-filter-caret" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.17l3.71-3.94a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
                     </button>
                 </div>
 
-                <div id="rec-explore-backdrop" class="rec-explore-backdrop hidden" onclick="closeExploreFiltersDrawer()"></div>
-                <div id="recommendation-explore-layout" class="rec-explore-layout">
-                    <aside id="rec-explore-filters" class="rec-explore-filters hidden" aria-label="探索筛选">
-                        <div class="rec-explore-panel-header">
-                            <div class="rec-explore-panel-heading">
-                                <div class="rec-explore-panel-title">筛选条件</div>
-                                <div id="rec-explore-summary-text" class="rec-explore-panel-subtitle">按类型、年代和分类收窄片单</div>
-                            </div>
-                            <button type="button" class="rec-explore-panel-close" onclick="closeExploreFiltersDrawer()" aria-label="关闭筛选">关闭</button>
+                <div id="rec-explore-filters" class="rec-explore-filters" aria-label="探索筛选">
+                    <div class="rec-explore-panel-header">
+                        <div class="rec-explore-panel-heading">
+                            <div class="rec-explore-panel-title">筛选条件</div>
+                            <div id="rec-explore-summary-text" class="rec-explore-panel-subtitle">按语言、年代和分类收窄片单</div>
                         </div>
+                        <button type="button" class="rec-explore-panel-close" onclick="toggleExploreFiltersPanel(false)" aria-label="收起筛选">收起</button>
+                    </div>
 
-                        <div class="rec-filter-section rec-filter-section-quick">
-                            <div class="rec-filter-section-title">快速条件</div>
-                            <div class="rec-filter-fields">
-                                <label class="rec-filter-field rec-filter-desktop-only">
-                                    <span class="rec-filter-label">媒体类型</span>
-                                    <select id="rec-explore-media-type" class="rec-search-select" onchange="onExploreMediaTypeChange()">
-                                        <option value="movie">电影</option>
-                                        <option value="tv">剧集</option>
-                                    </select>
-                                </label>
-                                <label class="rec-filter-field rec-filter-desktop-only">
-                                    <span class="rec-filter-label">排序</span>
-                                    <select id="rec-explore-sort" class="rec-search-select" onchange="setExploreSort(this.value, false)">
-                                        <option value="popularity.desc">最热门</option>
-                                        <option value="vote_average.desc">最高评分</option>
-                                        <option value="primary_release_date.desc">最新上映</option>
-                                    </select>
-                                </label>
-                                <label class="rec-filter-field">
-                                    <span class="rec-filter-label">语言</span>
-                                    <select id="rec-explore-language" class="rec-search-select">
-                                        <option value="">全部语言</option>
-                                        <option value="zh">中文</option>
-                                        <option value="en">英语</option>
-                                        <option value="ja">日语</option>
-                                        <option value="ko">韩语</option>
-                                        <option value="th">泰语</option>
-                                        <option value="fr">法语</option>
-                                        <option value="de">德语</option>
-                                        <option value="es">西班牙语</option>
-                                    </select>
-                                </label>
-                            </div>
-                        </div>
-
-                        <div class="rec-filter-section">
-                            <div class="rec-filter-section-title">精细条件</div>
-                            <div class="rec-filter-field">
-                                <span class="rec-filter-label">年代</span>
-                                <div id="rec-explore-decade-chips" class="rec-decade-chips"></div>
-                            </div>
-                            <div class="rec-filter-grid">
-                                <label class="rec-filter-field">
-                                    <span class="rec-filter-label">最低评分</span>
-                                    <input id="rec-explore-rating" class="rec-search-input rec-input-sm" placeholder="如 7.5" type="number" min="0" max="10" step="0.5">
-                                </label>
-                                <label class="rec-filter-field">
-                                    <span class="rec-filter-label">最低投票数</span>
-                                    <input id="rec-explore-vote-count" class="rec-search-input rec-input-sm" placeholder="如 500" type="number" min="0" step="100">
-                                </label>
-                            </div>
+                    <div class="rec-explore-fields">
+                    <div id="rec-explore-section-year" class="rec-filter-section">
+                        <div class="rec-filter-section-title">年份与语言</div>
+                        <div class="rec-filter-grid rec-filter-grid-3">
                             <label class="rec-filter-field">
-                                <span class="rec-filter-label">片长范围（分钟）</span>
-                                <div class="rec-range-inputs">
-                                    <input id="rec-explore-runtime-gte" class="rec-search-input rec-input-sm" placeholder="最短" type="number" min="0" step="10">
-                                    <span class="rec-range-sep">-</span>
-                                    <input id="rec-explore-runtime-lte" class="rec-search-input rec-input-sm" placeholder="最长" type="number" min="0" step="10">
-                                </div>
+                                <span class="rec-filter-label">具体年份</span>
+                                <select id="rec-explore-year-exact" class="rec-search-select" onchange="setExploreYearExact(this.value)"></select>
+                            </label>
+                            <label class="rec-filter-field">
+                                <span class="rec-filter-label">起始年份</span>
+                                <input id="rec-explore-year-from" class="rec-search-input rec-input-sm" placeholder="如 2015" type="number" min="1900" max="2100" step="1">
+                            </label>
+                            <label class="rec-filter-field">
+                                <span class="rec-filter-label">截止年份</span>
+                                <input id="rec-explore-year-to" class="rec-search-input rec-input-sm" placeholder="如 2020" type="number" min="1900" max="2100" step="1">
                             </label>
                         </div>
+                        <div class="rec-filter-field">
+                            <span class="rec-filter-label">快捷选择</span>
+                            <div class="rec-year-quick">
+                                <div id="rec-explore-recent-chips" class="rec-decade-chips"></div>
+                                <div id="rec-explore-decade-chips" class="rec-decade-chips"></div>
+                            </div>
+                        </div>
+                        <label class="rec-filter-field">
+                            <span class="rec-filter-label">原始语言</span>
+                            <select id="rec-explore-language" class="rec-search-select">
+                                <option value="">全部语言</option>
+                                <option value="zh">中文</option>
+                                <option value="en">英语</option>
+                                <option value="ja">日语</option>
+                                <option value="ko">韩语</option>
+                                <option value="th">泰语</option>
+                                <option value="fr">法语</option>
+                                <option value="de">德语</option>
+                                <option value="es">西班牙语</option>
+                            </select>
+                        </label>
+                    </div>
 
-                        <div class="rec-filter-section">
-                            <div class="rec-filter-section-title">分类条件</div>
+                    <div id="rec-explore-section-score" class="rec-filter-section">
+                        <div class="rec-filter-section-title">评分与热度</div>
+                        <div class="rec-range-field">
+                            <div class="rec-range-field-head">
+                                <span class="rec-filter-label">评分</span>
+                                <span id="rec-explore-rating-value" class="rec-range-value">不限</span>
+                            </div>
+                            <div class="rec-dual-range">
+                                <div class="rec-dual-range-track"><div id="rec-explore-rating-fill" class="rec-dual-range-fill is-idle"></div></div>
+                                <input id="rec-explore-rating" class="rec-dual-range-input" type="range" min="0" max="10" step="0.5" value="0" aria-label="最低评分">
+                                <input id="rec-explore-rating-max" class="rec-dual-range-input" type="range" min="0" max="10" step="0.5" value="10" aria-label="最高评分">
+                            </div>
+                            <div class="rec-dual-range-ticks" aria-hidden="true"><span style="--rec-tick-at:0%">0</span><span style="--rec-tick-at:20%">2</span><span style="--rec-tick-at:40%">4</span><span style="--rec-tick-at:60%">6</span><span style="--rec-tick-at:80%">8</span><span style="--rec-tick-at:100%">10</span></div>
+                        </div>
+                        <div class="rec-range-field">
+                            <div class="rec-range-field-head">
+                                <span class="rec-filter-label">投票数（热度）</span>
+                                <span id="rec-explore-vote-count-value" class="rec-range-value">不限</span>
+                            </div>
+                            <div class="rec-dual-range">
+                                <div class="rec-dual-range-track"><div id="rec-explore-vote-count-fill" class="rec-dual-range-fill is-idle"></div></div>
+                                <input id="rec-explore-vote-count" class="rec-dual-range-input" type="range" min="0" max="8" step="1" value="0" aria-label="最低投票数">
+                                <input id="rec-explore-vote-count-max" class="rec-dual-range-input" type="range" min="0" max="8" step="1" value="8" aria-label="最高投票数">
+                            </div>
+                            <div class="rec-dual-range-ticks" aria-hidden="true"><span style="--rec-tick-at:0%">不限</span><span style="--rec-tick-at:25%">200</span><span style="--rec-tick-at:50%">1000</span><span style="--rec-tick-at:75%">5000</span><span style="--rec-tick-at:100%">2 万</span></div>
+                        </div>
+                        <label class="rec-filter-field">
+                            <span class="rec-filter-label">片长范围（分钟）</span>
+                            <div class="rec-range-inputs">
+                                <input id="rec-explore-runtime-gte" class="rec-search-input rec-input-sm" placeholder="最短" type="number" min="0" step="10">
+                                <span class="rec-range-sep">-</span>
+                                <input id="rec-explore-runtime-lte" class="rec-search-input rec-input-sm" placeholder="最长" type="number" min="0" step="10">
+                            </div>
+                        </label>
+                        <label class="rec-filter-checkbox">
+                            <input id="rec-explore-hide-owned" type="checkbox">
+                            <span>隐藏极影视库里已有的条目</span>
+                        </label>
+                    </div>
+
+                    <div id="rec-explore-section-genres" class="rec-filter-section">
+                        <div class="rec-filter-section-title">分类</div>
+                        <div class="rec-filter-field">
+                            <span class="rec-filter-label">多选时</span>
+                            <div class="rec-segmented" role="group" aria-label="分类匹配方式">
+                                <button id="rec-explore-genres-mode-or" type="button" class="rec-segmented-btn is-active" onclick="setExploreGenresMode('or')">任一命中</button>
+                                <button id="rec-explore-genres-mode-and" type="button" class="rec-segmented-btn" onclick="setExploreGenresMode('and')">全部命中</button>
+                            </div>
+                        </div>
+                        <div class="rec-filter-field">
+                            <span class="rec-filter-label">包含</span>
                             <div id="rec-explore-genres" class="rec-explore-genres"></div>
                         </div>
-
-                        <div class="rec-explore-panel-actions">
-                            <button type="button" class="rec-explore-panel-reset" onclick="resetExploreFilters()">清空筛选</button>
-                            <button type="button" class="rec-search-btn rec-explore-panel-apply" onclick="applyExploreFilters()">
-                                <span class="rec-apply-label-desktop">更新结果</span>
-                                <span class="rec-apply-label-mobile">查看结果</span>
-                            </button>
+                        <div class="rec-filter-field">
+                            <span class="rec-filter-label">排除</span>
+                            <div id="rec-explore-exclude-genres" class="rec-explore-genres"></div>
                         </div>
-                    </aside>
+                    </div>
 
+                    <div id="rec-explore-section-keywords" class="rec-filter-section">
+                        <div class="rec-filter-section-title">关键词</div>
+                        <label class="rec-filter-field">
+                            <span class="rec-filter-label">TMDB 关键词（最多 5 个）</span>
+                            <input id="rec-explore-keyword-input" class="rec-search-input rec-input-sm" placeholder="输入至少 2 个字符，如 time travel" autocomplete="off">
+                        </label>
+                        <div id="rec-explore-keyword-chips" class="rec-keyword-chips"></div>
+                        <div id="rec-explore-keyword-suggest" class="rec-keyword-suggest hidden"></div>
+                    </div>
+
+                    <div id="rec-explore-tv-section" class="rec-filter-section hidden">
+                        <div class="rec-filter-section-title">剧集属性</div>
+                        <label class="rec-filter-field">
+                            <span class="rec-filter-label">播出状态</span>
+                            <select id="rec-explore-tv-status" class="rec-search-select">
+                                <option value="">不限</option>
+                                <option value="0">连载中</option>
+                                <option value="3">已完结</option>
+                                <option value="2">制作中</option>
+                                <option value="1">已预定</option>
+                                <option value="4">已砍</option>
+                            </select>
+                        </label>
+                        <label class="rec-filter-field">
+                            <span class="rec-filter-label">剧集类型</span>
+                            <select id="rec-explore-tv-type" class="rec-search-select">
+                                <option value="">不限</option>
+                                <option value="4">剧本剧</option>
+                                <option value="2">迷你剧</option>
+                                <option value="0">纪录片</option>
+                                <option value="3">真人秀</option>
+                                <option value="5">脱口秀</option>
+                                <option value="1">新闻</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    </div>
+
+                    <div class="rec-explore-panel-actions">
+                        <button type="button" class="rec-explore-panel-reset" onclick="resetExploreFilters()">清空筛选</button>
+                        <button type="button" class="rec-search-btn rec-explore-panel-apply" onclick="applyExploreFilters()">查看结果</button>
+                    </div>
+                </div>
+
+                <div id="recommendation-explore-layout" class="rec-explore-layout">
                     <section class="rec-results-panel">
                         <div id="recommendation-content-header" class="rec-content-header">
                             <div class="rec-content-heading">
-                                <h4 id="recommendation-content-title" class="rec-content-title">本周热榜</h4>
+                                <div class="rec-content-title-row">
+                                    <h4 id="recommendation-content-title" class="rec-content-title">本周热榜</h4>
+                                    <!-- 加载状态跟着标题走：放右侧会被显隐牵着分类开关左右跳 -->
+                                    <div id="recommendation-loading" class="hidden flex items-center gap-2 text-xs text-slate-500">
+                                        <svg class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" stroke-linecap="round" class="opacity-25"/><path d="M4 12a8 8 0 018-8" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+                                        加载中...
+                                    </div>
+                                </div>
                                 <div id="recommendation-content-subtitle" class="rec-content-subtitle">过去一周热度最高的影视资源。</div>
                             </div>
-                            <div id="recommendation-loading" class="hidden flex items-center gap-2 text-xs text-slate-500">
-                                <svg class="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" stroke-linecap="round" class="opacity-25"/><path d="M4 12a8 8 0 018-8" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
-                                加载中...
+                            <!-- 全页唯一的媒体类型开关：跟着当前片单走。热门没有「全部」，那一个按钮在热门页隐藏 -->
+                            <div id="rec-media-type" class="rec-media-type hidden" role="group" aria-label="媒体类型">
+                                <button id="rec-media-type-all" type="button" class="rec-media-type-btn" data-media-type="all" onclick="setRecommendationMediaType('all', true)">全部</button>
+                                <button id="rec-media-type-movie" type="button" class="rec-media-type-btn" data-media-type="movie" onclick="setRecommendationMediaType('movie', true)">电影</button>
+                                <button id="rec-media-type-tv" type="button" class="rec-media-type-btn" data-media-type="tv" onclick="setRecommendationMediaType('tv', true)">剧集</button>
                             </div>
                         </div>
                         <div id="recommendation-grid" class="rec-grid"></div>

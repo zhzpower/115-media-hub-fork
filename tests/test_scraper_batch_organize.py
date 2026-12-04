@@ -577,7 +577,7 @@ class ScraperBatchOrganizeTest(unittest.TestCase):
         source = SCRAPER_CORE_PATH.read_text(encoding="utf-8")
         handle_source = source[source.index("function handleClick("):]
         batch_index = handle_source.index("data-batch-accept")
-        guard_index = handle_source.index("if (!actionButton) return;")
+        guard_index = handle_source.index("if (!actionButton) {")
         self.assertLess(
             batch_index,
             guard_index,
@@ -1395,11 +1395,15 @@ class ScraperBatchOrganizeTest(unittest.TestCase):
             "path": f"影视/{folder_name}",
         }
         entries = []
-        for index, name in enumerate(files, start=1):
+        for index, item in enumerate(files, start=1):
+            # 允许传 {"name":..., "size":...}：广告删除要按体积卡门槛，用例需要带体积。
+            name = str(item.get("name", "")) if isinstance(item, dict) else str(item)
+            size = int(item.get("size", 0) or 0) if isinstance(item, dict) else 0
             entries.append(
                 {
                     "id": f"f{index}",
                     "name": name,
+                    "size": size,
                     "is_dir": False,
                     "parent_id": "d1",
                     "parent_path": folder_name,
@@ -1973,6 +1977,43 @@ class ScraperBatchOrganizeTest(unittest.TestCase):
         """名字里还留着正片信息时，不管体积多小都不按广告处理（只认“整段都是推广话术”）。"""
         self.assertFalse(scraper._is_scraper_ad_file("更多资源请访问官方网站.The.Matrix.1999.1080p.mkv", 5 * 1024 * 1024))
         self.assertFalse(scraper._is_scraper_ad_file("某短片.在线观看.mp4", 30 * 1024 * 1024))
+
+    def test_promo_only_without_watermark_phrase_is_recognized(self):
+        """真实案例（2026-11-26）：站点把“无水印”去掉后，残留的“更多”让整句判断漏掉。"""
+        for name in (
+            "【更多高品质资源请访问】【更多高品质资源请访问】.mkv",
+            "【更多高品质资源请访问】【更多高品质资源请访问】.mp4",
+            "【更多高品质资源请访问】【更多高品质资源请访问】.mkv.strm",
+            "【更多高品质资源请访问】.DOC",
+        ):
+            self.assertTrue(scraper._is_scraper_promotional_only(name), name)
+            self.assertTrue(scraper._is_scraper_ad_file(name, 900 * 1024), name)
+        # 词表能吃掉的连接字不应把正常片名带进去：带“更多/请”的正常片名仍能提取片名。
+        self.assertIn("请回答1988", scraper._extract_scraper_title_candidates("请回答1988.S01E01.mkv"))
+        self.assertFalse(scraper._is_scraper_ad_file("请回答1988.S01E01.mkv", 800 * 1024 * 1024))
+
+    def test_ad_delete_guard_keeps_huge_promo_named_video(self):
+        """识别只看名字；能不能自动删再看体积——30MB 以上的纯推广话术视频留给人工确认。"""
+        ad_name = "【更多高品质资源请访问】【更多高品质资源请访问】.mkv"
+        self.assertTrue(scraper._is_scraper_ad_file_deletable(ad_name, 900 * 1024))
+        self.assertTrue(scraper._is_scraper_ad_file_deletable(ad_name, 0))
+        # 大体积的纯推广话术视频仍然算广告（不整理入库），但不自动删。
+        self.assertTrue(scraper._is_scraper_ad_file(ad_name, 800 * 1024 * 1024))
+        self.assertFalse(scraper._is_scraper_ad_file_deletable(ad_name, 800 * 1024 * 1024))
+        # 广告图 / 说明网页不受体积限制。
+        self.assertTrue(scraper._is_scraper_ad_file_deletable("官方网站.jpg", 90 * 1024 * 1024))
+        self.assertTrue(scraper._is_scraper_ad_file_deletable("更多资源请访问.txt", 0))
+
+    def test_build_rename_plan_keeps_huge_promo_video_instead_of_deleting(self):
+        """开了“删除广告文件”也不删 30MB 以上的推广话术视频，只跳过并提示保留。"""
+        tmdb = self._tmdb_binding()
+        big_ad = "【更多高品质资源请访问】【更多高品质资源请访问】.mkv"
+        files = [{"name": "Skurkarnas skurk (2026).mp4", "size": 900 * 1024 * 1024},
+                 {"name": big_ad, "size": 800 * 1024 * 1024}]
+        plan = self._rename_plan_with_files(files, tmdb, options={"delete_ad_files": True})
+        delete_names = [action.get("old_name") for action in plan["actions"] if action.get("delete")]
+        self.assertNotIn(big_ad, delete_names)
+        self.assertTrue(any(big_ad in warning for warning in plan["warnings"]))
 
     def test_build_rename_plan_keeps_nfo_info_file_even_when_deleting_ads(self):
         tmdb = self._tmdb_binding(title="Show", year="2024", media_type="tv")
@@ -3367,6 +3408,49 @@ class ScraperBatchOrganizeTest(unittest.TestCase):
         # 明确标记的写法仍走各自的老路径（这里只测裸数字兜底函数本身）。
         self.assertEqual(scraper._extract_numeric_episode_from_filename("仙逆 第154集.mkv"), 0)
 
+    def test_extract_numeric_episode_handles_release_group_brackets(self):
+        """发布组命名：集号单独占一个方括号组（[DBD-Raws][片名][05][1080P]...）。"""
+        self.assertEqual(
+            scraper._extract_numeric_episode_from_filename(
+                "[DBD-Raws][Bleach Sennen Kessen Hen - Soukoku Tan][05][1080P][BDRip][HEVC-10bit][FLAC].mkv"
+            ),
+            5,
+        )
+        self.assertEqual(
+            scraper._extract_numeric_episode_from_filename(
+                "[VCB-Studio] Title [07][Ma10p_1080p][x265_flac].mkv"
+            ),
+            7,
+        )
+        self.assertEqual(scraper._extract_numeric_episode_from_filename("[Group] Title [1080P][12][FLAC].mkv"), 12)
+        self.assertEqual(scraper._extract_numeric_episode_from_filename("[DBD-Raws][Title][05v2][1080P].mkv"), 5)
+        self.assertEqual(scraper._extract_numeric_episode_from_filename("[Group] 片名 [05].mkv"), 5)
+        # 年份、裸分辨率、多个候选（分段/合集）都放弃，不猜。
+        self.assertEqual(scraper._extract_numeric_episode_from_filename("[Group] Movie Name [2023][1080P][x264].mkv"), 0)
+        self.assertEqual(scraper._extract_numeric_episode_from_filename("[Group] Title [1080][x265].mkv"), 0)
+        self.assertEqual(scraper._extract_numeric_episode_from_filename("[Group] Title [01][02][1080p].mkv"), 0)
+        # 圆括号里的 1 是分段号，不是第 1 集。
+        self.assertEqual(scraper._extract_numeric_episode_from_filename("Title 04(1).mkv"), 4)
+
+    def test_subscription_file_entry_recognizes_release_group_brackets(self):
+        """订阅分享扫描：`[组名][片名][05][1080P]...` 这类原始命名要能认出集数。"""
+        task = {
+            "media_type": "tv",
+            "title": "死神 千年血战篇 - 相克谭",
+            "season": 1,
+            "multi_season_mode": False,
+            "anime_mode": True,
+            "tmdb_total_episodes": 12,
+            "tmdb_total_seasons": 1,
+            "tmdb_season_episode_map": {"1": 12},
+            "tmdb_episode_mode": "season",
+        }
+        name = "[DBD-Raws][Bleach Sennen Kessen Hen - Soukoku Tan][05][1080P][BDRip][HEVC-10bit][FLAC].mkv"
+        self.assertEqual(scraper._extract_task_episodes_from_file_entry(task, name, "死神/Season 01"), {5})
+        self.assertEqual(scraper._extract_task_episodes_from_file_entry(task, name, ""), {5})
+        # 季号对不上的父目录仍要丢弃，别把别的季塞进来。
+        self.assertEqual(scraper._extract_task_episodes_from_file_entry(task, name, "死神/Season 02"), set())
+
     def test_subscription_file_entry_recognizes_title_plus_trailing_number(self):
         """订阅分享扫描：仙逆这类「片名 – 数字」文件必须能识别出集数。"""
         task = {
@@ -3480,6 +3564,96 @@ class ScraperBatchOrganizeTest(unittest.TestCase):
         self.assertNotIn("www", cleaned.lower())
         self.assertEqual(scraper._extract_scraper_title_candidates("【XX字幕组】剧名.S01E01.mkv"), ["剧名"])
         self.assertEqual(scraper._extract_scraper_title_candidates("男子心如钻[中英字幕].S01E01.mkv"), ["男子心如钻"])
+
+    def test_extract_title_candidates_keeps_colon_in_pure_cjk_title(self):
+        """纯中文片名里的冒号不能被替换成空格，否则 TMDB 搜不到原条目。"""
+        name = "工作细胞：细胞大作战 (2020) [tmdbid-721686]"
+        self.assertEqual(scraper._extract_scraper_title_candidates(name), ["工作细胞:细胞大作战"])
+        query, media_type, year, variants = scraper._batch_item_query_payload({"name": name}, [])
+        self.assertEqual(query, "工作细胞:细胞大作战")
+        self.assertEqual((media_type, year), ("movie", "2020"))
+        # 主查询保留标点，去掉标点的旧式变体只作降级兜底、排在后面。
+        self.assertEqual(variants, ["工作细胞:细胞大作战", "工作细胞 细胞大作战"])
+        # 中英混排仍要拆出中文部分，不能因为这次修改把混排拆分一起关掉。
+        self.assertIn(
+            "疾速追杀",
+            scraper._extract_scraper_title_candidates(
+                "疾速追杀4 John.Wick.Chapter.4.2023.1080p.WEB-DL.DDP5.1.H.264-ADDICTION"
+            ),
+        )
+
+    def test_extract_tmdb_id_from_common_folder_spellings(self):
+        """资源名里的 TMDB 标记写法不统一，常见几种都要认出来。"""
+        cases = {
+            "工作细胞：细胞大作战 (2020) [tmdbid-721686]": 721686,
+            "工作细胞 (2020) [TMDB 721686]": 721686,
+            "工作细胞 (2020) tmdb_id=721686": 721686,
+            "工作细胞 (2020) 【tmdb-id：721686】": 721686,
+            "工作细胞 (2020) [tmdb.721686]": 721686,
+            "工作细胞 (2020) [TmdbId_721686]": 721686,
+            "工作细胞 (2020) [1080p][WEB-DL]": 0,
+            "TMDB 评分 8.5 的工作细胞 (2020)": 0,
+        }
+        for text, expected in cases.items():
+            self.assertEqual(scraper._extract_scraper_tmdb_id(text), expected, text)
+
+    def test_batch_identify_uses_tmdb_id_instead_of_fuzzy_search(self):
+        """文件夹名带 TMDB ID 时直接取详情，不再拿标题去搜索。"""
+        detail = {
+            "id": 721686,
+            "media_type": "movie",
+            "title": "工作细胞：细胞大作战",
+            "original_title": "はたらく細胞",
+            "year": "2020",
+            "poster_url": "http://example.com/p.jpg",
+            "popularity": 12.0,
+            "vote_average": 7.0,
+            "aliases": [],
+        }
+        name = "工作细胞：细胞大作战 (2020) [tmdbid-721686]"
+        item = {"item_index": 2, "name": name, "entry": {"name": name}, "files": []}
+        with patch.object(scraper, "get_tmdb_media_detail", return_value=detail), patch.object(
+            scraper, "search_tmdb_media", side_effect=AssertionError("带 TMDB ID 时不该走模糊搜索")
+        ):
+            result = scraper._identify_scraper_batch_item(item, {"tmdb_api_key": "test"})
+        self.assertEqual(result["status"], "auto")
+        self.assertEqual(result["confidence"], 100)
+        self.assertEqual(result["tmdb_id"], 721686)
+        self.assertEqual(result["auto_pick"]["id"], 721686)
+        self.assertEqual(result["media_type"], "movie")
+        self.assertEqual(result["year"], "2020")
+
+    def test_batch_identify_downgrades_tmdb_id_when_title_mismatches(self):
+        """ID 在但名字对不上（写错 ID / 名字被改乱）只给建议，不自动绑定。"""
+        detail = {
+            "id": 721686,
+            "media_type": "movie",
+            "title": "完全不相干的作品",
+            "original_title": "Something Else",
+            "year": "1999",
+            "poster_url": "",
+            "popularity": 1.0,
+            "vote_average": 1.0,
+            "aliases": [],
+        }
+        name = "工作细胞：细胞大作战 (2020) [tmdbid-721686]"
+        item = {"item_index": 3, "name": name, "entry": {"name": name}, "files": []}
+        with patch.object(scraper, "get_tmdb_media_detail", return_value=detail):
+            result = scraper._identify_scraper_batch_item(item, {"tmdb_api_key": "test"})
+        self.assertEqual(result["status"], "suggest")
+        self.assertIsNone(result["auto_pick"])
+        self.assertEqual(result["candidates"][0]["id"], 721686)
+
+    def test_batch_identify_falls_back_when_tmdb_id_lookup_fails(self):
+        """详情取不到（ID 失效 / 类型不匹配）要静默回落到原来的模糊搜索。"""
+        name = "工作细胞：细胞大作战 (2020) [tmdbid-721686]"
+        item = {"item_index": 4, "name": name, "entry": {"name": name}, "files": []}
+        with patch.object(scraper, "get_tmdb_media_detail", side_effect=RuntimeError("404")), patch.object(
+            scraper, "search_tmdb_media", return_value={"items": []}
+        ):
+            result = scraper._identify_scraper_batch_item(item, {"tmdb_api_key": "test"})
+        self.assertEqual(result["status"], "manual")
+        self.assertEqual(result["candidates"], [])
 
 
 class ScraperBatchJobTitleTest(unittest.TestCase):

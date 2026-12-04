@@ -54,19 +54,24 @@
                                 <button id="scraper-bound-media-btn" type="button" class="scraper-binding-pill hidden" data-scraper-action="open-identify" title="点击修改绑定信息"></button>
                             </div>
                             <div class="scraper-selection-actions">
-                                <button type="button" class="scraper-compact-btn" data-scraper-action="select-range" title="先勾选区间起点和终点，再自动补齐中间条目">
-                                    <span class="scraper-action-label-full">区间选择</span><span class="scraper-action-label-short">区间</span>
-                                </button>
+                                <button type="button" class="scraper-compact-btn" data-scraper-action="select-range" title="先勾选区间起点和终点，再自动补齐中间条目"><span class="scraper-action-label-full">区间选择</span><span class="scraper-action-label-short">选区</span></button>
                                 <button type="button" class="scraper-compact-btn" data-scraper-action="rename-selected">重命名</button>
                                 <button type="button" class="scraper-compact-btn" data-scraper-action="prepare-copy">复制</button>
-                                <button type="button" class="scraper-compact-btn" data-scraper-action="prepare-move">移动</button>
+                                <button type="button" class="scraper-compact-btn" data-scraper-action="prepare-move" title="把勾选的条目移到另一个目录（仅限同一个网盘）"><span class="scraper-action-label-full">移动到…</span><span class="scraper-action-label-short">移动</span></button>
                                 <button type="button" class="scraper-compact-btn scraper-danger-soft" data-scraper-action="delete-selected">删除</button>
-                                <button type="button" class="scraper-compact-btn scraper-primary-soft" data-scraper-action="monitor-scan" title="扫描监控/刷新 STRM（只同步 STRM，不整理文件）">
-                                    <span class="scraper-action-label-full">扫描监控</span><span class="scraper-action-label-short">扫描</span>
-                                </button>
                                 <button type="button" class="scraper-compact-btn scraper-primary-soft" data-scraper-action="open-batch" title="自动识别勾选的文件夹或文件；识别不准的条目可手动选词搜索并绑定">
                                     <span class="scraper-action-label-full">批量整理</span><span class="scraper-action-label-short">整理</span>
                                 </button>
+                                <div class="scraper-selection-more" data-scraper-more>
+                                    <button id="scraper-more-btn" type="button" class="scraper-compact-btn" data-scraper-action="toggle-more" aria-haspopup="true" aria-expanded="false" aria-controls="scraper-selection-more-menu" title="更多操作：扫描监控、查重">
+                                        <span>更多</span><span class="scraper-more-caret" aria-hidden="true">▾</span>
+                                    </button>
+                                    <div id="scraper-selection-more-menu" class="scraper-selection-more-menu hidden" role="menu" aria-label="更多操作">
+                                        <button type="button" class="scraper-menu-item" role="menuitem" data-scraper-action="open-share" disabled title="把勾选的条目打包成一个分享链接（不改动、不删除原文件）">分享</button>
+                                        <button type="button" class="scraper-menu-item" role="menuitem" data-scraper-action="monitor-scan" title="扫描监控/刷新 STRM（只同步 STRM，不整理文件）">扫描监控</button>
+                                        <button type="button" class="scraper-menu-item" role="menuitem" data-scraper-action="open-duplicates" disabled title="对勾选的文件夹 / 文件所在目录查重，可多选——只扫这些目录，不会扫整个根目录">查重</button>
+                                    </div>
+                                </div>
                                 <button id="scraper-reopen-batch-btn" type="button" class="scraper-compact-btn scraper-primary-soft hidden" data-scraper-action="reopen-batch" title="返回批量识别界面，可改绑或重新选词搜索">修改绑定</button>
                                 <button id="scraper-inline-build-plan-btn" type="button" class="scraper-compact-btn scraper-primary-soft hidden" data-scraper-action="build-plan">生成预览</button>
                                 <button id="scraper-clear-plan-btn" type="button" class="scraper-compact-btn scraper-danger-soft hidden" data-scraper-action="clear-plan">退出预览</button>
@@ -75,6 +80,26 @@
                         </div>
 
                         <div id="scraper-move-buffer" class="scraper-move-buffer hidden"></div>
+
+                        <section id="scraper-duplicates-panel" class="scraper-duplicates-panel hidden" aria-label="查重结果">
+                            <div class="scraper-duplicates-head">
+                                <div class="scraper-duplicates-heading">
+                                    <div class="scraper-panel-kicker">Duplicates</div>
+                                    <h4 class="scraper-duplicates-title">查重</h4>
+                                    <div id="scraper-duplicates-meta" class="scraper-duplicates-meta">正在扫描…</div>
+                                </div>
+                                <div class="scraper-duplicates-actions">
+                                    <button type="button" class="scraper-compact-btn" data-scraper-action="dup-keep-best" title="每组只保留画质最高的那一份，其余勾选待删">每组保留最高画质</button>
+                                    <button type="button" class="scraper-compact-btn" data-scraper-action="dup-rescan">重新扫描</button>
+                                    <button id="scraper-duplicates-delete-btn" type="button" class="scraper-compact-btn scraper-danger-soft" data-scraper-action="dup-delete" disabled>清理选中 0 项</button>
+                                </div>
+                                <!-- 退出按钮独立于操作组：手机上它要固定在标题右侧，
+                                     不能跟着「每组保留最高画质」这些按钮一起横滑到看不见的地方。 -->
+                                <button id="scraper-duplicates-exit-btn" type="button" class="scraper-compact-btn scraper-primary-soft scraper-duplicates-exit" data-scraper-action="close-duplicates" title="退出查重，回到文件列表">退出查重</button>
+                            </div>
+                            <div id="scraper-duplicates-summary" class="scraper-duplicates-summary"></div>
+                            <div id="scraper-duplicates-list" class="scraper-duplicates-list"></div>
+                        </section>
 
                         <div class="scraper-entry-table">
                             <div class="scraper-entry-header">

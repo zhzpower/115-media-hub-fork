@@ -1,5 +1,7 @@
 const SCRAPER_JOB_ACTIVE_STATUSES = new Set(['pending', 'running', 'rollback_running']);
 const SCRAPER_ENTRY_PAGE_LIMIT = 300;
+// 查重一次最多扫多少处目录：与后端 duplicate_scan.SCAN_MAX_TARGETS 对齐，前端先拦一次。
+const DUPLICATE_SCAN_MAX_TARGETS = 20;
 
 function renderJobPageButtons(page, totalPages, maxVisible = 5) {
     const currentPage = Math.max(1, Number(page || 1) || 1);
@@ -142,6 +144,7 @@ function buildProviderOperationsFromMeta(item = {}) {
     const moveSupported = item?.supports_move === true;
     const copySupported = item?.supports_copy === true;
     const deleteSupported = item?.supports_delete === true;
+    const shareSupported = item?.supports_share_create === true;
     const scrapeSupported = browseSupported && renameSupported && moveSupported;
     return {
         browse: browseSupported,
@@ -150,8 +153,25 @@ function buildProviderOperationsFromMeta(item = {}) {
         copy: copySupported,
         move: moveSupported,
         delete: deleteSupported,
+        share: shareSupported,
         scrape: scrapeSupported,
         rollback: scrapeSupported,
+    };
+}
+
+function getShareProviderOptions() {
+    // 分享档位由后端声明（115 与夸克的枚举不同），前端只负责渲染，不硬编码。
+    const info = getProviderInfo();
+    if (!info) return null;
+    const raw = info.share_options && typeof info.share_options === 'object' ? info.share_options : null;
+    const expireDays = raw
+        ? raw.expire_days
+        : info.share_expire_days;
+    return {
+        expireDays: Array.isArray(expireDays) ? expireDays.map(Number).filter(Number.isFinite) : [],
+        codeLength: Number((raw ? raw.code_length : info.share_code_length) || 4) || 4,
+        customCode: !!(raw ? raw.custom_code : info.share_custom_code),
+        allowNoCode: !!(raw ? raw.allow_no_code : info.share_allow_no_code),
     };
 }
 
@@ -613,13 +633,70 @@ function syncScraperBrowserHeight() {
     const rect = panel.getBoundingClientRect();
     const reservedBottom = window.matchMedia('(max-width: 1023px)').matches ? 96 : 28;
     const available = Math.max(380, Math.floor(window.innerHeight - Math.max(rect.top, 0) - reservedBottom));
-    panel.style.setProperty('--scraper-browser-height', `${available}px`);
+    // 查重模式：文件列表整块隐藏，查重结果自己吃满面板。这里不能再按「chrome + 列表地板」
+    // 撑高面板——列表都不在了，再加 320px 地板只会让页面多滚一屏。
+    if (page.classList.contains('is-duplicates-mode')) {
+        panel.style.setProperty('--scraper-browser-height', `${available}px`);
+        return;
+    }
+    // 列表地板：搜索框、勾选栏、移动提示条、查重面板这些横条一多，列表就会被挤成两三行。
+    // 这里量一遍除列表以外的实际占用，不够地板高度就让整块面板长高（页面滚动），
+    // 而不是把文件列表压扁——手机上尤其明显。
+    const table = panel.querySelector('.scraper-entry-table');
+    let height = available;
+    if (table) {
+        const panelStyle = window.getComputedStyle(panel);
+        const paddingY = (parseFloat(panelStyle.paddingTop) || 0) + (parseFloat(panelStyle.paddingBottom) || 0);
+        const minListHeight = table.dataset.minHeight
+            ? Number(table.dataset.minHeight)
+            : (window.matchMedia('(max-width: 760px)').matches ? 288 : 320);
+        let chrome = 0;
+        Array.from(panel.children).forEach(child => {
+            if (child === table || child.classList.contains('hidden')) return;
+            const childRect = child.getBoundingClientRect();
+            if (childRect.height <= 0) return;
+            const childStyle = window.getComputedStyle(child);
+            chrome += childRect.height + (parseFloat(childStyle.marginTop) || 0) + (parseFloat(childStyle.marginBottom) || 0);
+        });
+        height = Math.max(available, Math.ceil(chrome + minListHeight + paddingY));
+    }
+    panel.style.setProperty('--scraper-browser-height', `${height}px`);
+}
+
+function scheduleBrowserHeightSync() {
+    requestAnimationFrame(syncScraperBrowserHeight);
 }
 
 function closeToolPopovers() {
     state.activeTool = '';
     $('scraper-search-popover')?.classList.add('hidden');
     $('scraper-create-popover')?.classList.add('hidden');
+}
+
+function closeSelectionMore() {
+    const menu = $('scraper-selection-more-menu');
+    const button = $('scraper-more-btn');
+    if (menu) menu.classList.add('hidden');
+    if (button) {
+        button.setAttribute('aria-expanded', 'false');
+        button.classList.remove('is-open');
+    }
+}
+
+function toggleSelectionMore({ force } = {}) {
+    const menu = $('scraper-selection-more-menu');
+    const button = $('scraper-more-btn');
+    if (!menu || !button) return;
+    const nextOpen = typeof force === 'boolean' ? force : menu.classList.contains('hidden');
+    if (!nextOpen) {
+        closeSelectionMore();
+        return;
+    }
+    closeToolPopovers();
+    menu.classList.remove('hidden');
+    button.setAttribute('aria-expanded', 'true');
+    button.classList.add('is-open');
+    scheduleBrowserHeightSync();
 }
 
 function toggleToolPopover(tool) {
@@ -870,6 +947,37 @@ function renderSelection() {
             ? '对勾选的文件夹（或文件所在目录）执行监控扫描并刷新 STRM（只同步 STRM，不整理文件）'
             : (hasPlan ? '退出预览后再扫描监控' : '请先勾选要扫描的文件夹或文件');
     }
+    const dupScanButton = document.querySelector('[data-scraper-action="open-duplicates"]');
+    if (dupScanButton) {
+        // 查重扫的是「勾中条目的所在目录」，可多选：勾文件夹扫这个文件夹（含子目录），
+        // 勾文件扫它所在目录，所以一次勾多个文件通常只等于扫当前目录一次。
+        // 仍然刻意不跟随「当前浏览目录」——在库根点一下会把整个大目录扫一遍。
+        const canDupScan = !hasPlan && selectedEntries.length >= 1;
+        dupScanButton.classList.toggle('hidden', hasPlan);
+        dupScanButton.disabled = state.loading || !canDupScan;
+        dupScanButton.classList.toggle('btn-disabled', state.loading || !canDupScan);
+        const folderCount = selectedEntries.filter(item => item.is_dir).length;
+        const fileCount = selectedEntries.length - folderCount;
+        dupScanButton.title = canDupScan
+            ? `查重扫描范围：${[
+                folderCount ? `${folderCount} 个文件夹（含子目录）` : '',
+                fileCount ? `${fileCount} 个文件所在目录` : '',
+            ].filter(Boolean).join(' + ')}——只扫这些目录，不会扫整个根目录`
+            : (hasPlan ? '退出预览后再查重' : '请先勾选要查重的文件夹或文件');
+    }
+    const shareButton = document.querySelector('[data-scraper-action="open-share"]');
+    if (shareButton) {
+        // 分享只生成链接，不改文件；但选中的条目必须是这个网盘能分享的。
+        const shareSupported = supportsProviderOperation('share');
+        const canShare = !hasPlan && shareSupported && selectedEntries.length > 0;
+        shareButton.classList.toggle('hidden', hasPlan);
+        shareButton.disabled = state.loading || !canShare;
+        shareButton.classList.toggle('btn-disabled', state.loading || !canShare);
+        shareButton.title = canShare
+            ? `把勾选的 ${selectedEntries.length} 个条目打包成一个分享链接`
+            : (hasPlan ? '退出预览后再分享'
+                : (!shareSupported ? '当前网盘不支持创建分享' : '请先勾选要分享的文件夹或文件'));
+    }
     const batchButton = document.querySelector('[data-scraper-action="open-batch"]');
     if (batchButton) {
         const canBatch = supportsProviderOperation('scrape') && isProviderConfigured() && !hasPlan && selectedEntries.length > 0;
@@ -903,8 +1011,18 @@ function renderSelection() {
         inlineExecuteBtn.classList.toggle('btn-disabled', executeDisabled);
         inlineExecuteBtn.textContent = state.executeBusy ? '提交中...' : `执行重命名 ${selectedReadyCount} 项`;
     }
+    const moreButton = $('scraper-more-btn');
+    const moreMenu = $('scraper-selection-more-menu');
+    if (moreButton && moreMenu) {
+        // 预览模式下菜单项全被收起时，「更多」本身也不该占位。
+        const menuItems = Array.from(moreMenu.querySelectorAll('[data-scraper-action]'));
+        const anyVisible = menuItems.some(item => !item.classList.contains('hidden'));
+        moreButton.classList.toggle('hidden', !anyVisible);
+        if (!anyVisible) closeSelectionMore();
+    }
     syncFolderScopedControls();
     syncBuildPlanControls();
+    scheduleBrowserHeightSync();
 }
 
 function syncBuildPlanControls() {
@@ -1891,6 +2009,7 @@ async function switchProvider(provider) {
     clearPlan();
     resetIdentifyContext({ resetInputs: true });
     closeIdentifyPanel();
+    closeDuplicatesPanelIfLoaded();
     renderProviderTabs();
     renderIdentify();
     await loadBatchPreferences();
@@ -1922,6 +2041,8 @@ async function enterFolder(entryId) {
         clearPlan();
         resetIdentifyContext({ resetInputs: true });
         closeIdentifyPanel();
+        // 换目录/换盘后旧结果里的路径已经不对了，面板跟着关掉，避免在别的目录上误点清理。
+        closeDuplicatesPanelIfLoaded();
         await loadEntries({ keepSearch: false });
     } finally {
         state.navigationBusy = false;
@@ -1972,6 +2093,8 @@ async function goTrail(index) {
         clearPlan();
         resetIdentifyContext({ resetInputs: true });
         closeIdentifyPanel();
+        // 换目录/换盘后旧结果里的路径已经不对了，面板跟着关掉，避免在别的目录上误点清理。
+        closeDuplicatesPanelIfLoaded();
         await loadEntries({ keepSearch: false });
     } finally {
         state.navigationBusy = false;
@@ -3688,7 +3811,138 @@ function endIdentifyPathGesture(event) {
     }
 }
 
+let duplicatesControllerPromise = null;
+
+async function getDuplicatesController() {
+    if (!duplicatesControllerPromise) {
+        // 查重模块懒加载：不开查重面板的用户不为它多付一次请求。
+        // 版本号由 tabs/scraper.js 在加载 core.js 时塞到 window，避免子模块被旧缓存命中。
+        // 这里刻意不用 import.meta.url：core.js 会被前端测试当普通脚本执行（node vm）。
+        const query = (() => {
+            try {
+                return String(window.__scraperModuleQuery || '');
+            } catch (e) {
+                return '';
+            }
+        })();
+        duplicatesControllerPromise = import(`./duplicates.js${query}`)
+            .then(module => module.createDuplicatesController({
+                getProvider: () => state.provider,
+                getCid: () => state.cid,
+                showToast,
+                showConfirm,
+                formatFileSize,
+                escapeHtml,
+                buildMutationRequestId,
+                onAfterDelete: () => loadEntries({ force: true }),
+            }))
+            .catch((error) => {
+                showToast(`查重模块加载失败：${error?.message || '未知错误'}`, { tone: 'error', duration: 3200, placement: 'top-center' });
+                return null;
+            });
+    }
+    return duplicatesControllerPromise;
+}
+
+let shareDialogPromise = null;
+
+async function getShareDialog() {
+    if (!shareDialogPromise) {
+        // 分享弹窗同样懒加载：不点分享就不为它多付一次请求。
+        const query = (() => {
+            try {
+                return String(window.__scraperModuleQuery || '');
+            } catch (e) {
+                return '';
+            }
+        })();
+        shareDialogPromise = import(`./share.js${query}`)
+            .then(module => module.createShareDialog({
+                getProvider: () => state.provider,
+                showToast,
+            }))
+            .catch((error) => {
+                showToast(`分享模块加载失败：${error?.message || '未知错误'}`, { tone: 'error', duration: 3200, placement: 'top-center' });
+                return null;
+            });
+    }
+    return shareDialogPromise;
+}
+
+async function openShareForSelection() {
+    // 分享是只读操作：只生成链接，不改文件、不删源，也不触发监控刷新。
+    const selected = getEffectiveSelectedEntries();
+    if (!selected.length) {
+        showToast('请先勾选要分享的文件或文件夹', { tone: 'warn', duration: 2600, placement: 'top-center' });
+        return;
+    }
+    if (!supportsProviderOperation('share')) {
+        showToast('当前网盘不支持创建分享', { tone: 'warn', duration: 2600, placement: 'top-center' });
+        return;
+    }
+    const options = getShareProviderOptions();
+    if (!options || !options.expireDays.length) {
+        showToast('当前网盘不支持创建分享', { tone: 'warn', duration: 2600, placement: 'top-center' });
+        return;
+    }
+    const dialog = await getShareDialog();
+    if (dialog) dialog.open({ entries: selected, provider: state.provider, options });
+}
+
+async function withDuplicatesPanel(handler) {
+    const controller = await getDuplicatesController();
+    if (controller && typeof handler === 'function') handler(controller);
+}
+
+function closeDuplicatesPanelIfLoaded() {
+    // 没打开过查重的人不该为了「关一下」多加载一个模块。
+    if (!duplicatesControllerPromise) return;
+    void withDuplicatesPanel(controller => controller.close());
+}
+
+function buildDuplicateScanTargets(selected, currentCid) {
+    // 勾文件夹扫这个文件夹，勾文件扫它所在目录（条目自带 parent_id，搜索结果也能取到真实目录）；
+    // 同一目录只保留一次。抽成纯函数是为了可测：多选后这里算错会直接变成「扫错地方」。
+    const targets = [];
+    const seen = new Set();
+    for (const item of Array.isArray(selected) ? selected : []) {
+        const targetCid = item?.is_dir
+            ? String(item.id || '0')
+            : String(item?.parent_id || currentCid || '0');
+        if (!targetCid || seen.has(targetCid)) continue;
+        seen.add(targetCid);
+        targets.push({ cid: targetCid });
+    }
+    return targets;
+}
+
+async function openDuplicatesForSelection() {
+    // 入口只在「勾选了条目」后可用：扫的是勾中条目所在的目录，不跟随当前浏览目录。
+    // 多选是选「扫描范围」：勾文件夹扫这个文件夹，勾文件扫它所在目录，同一个目录只扫一次。
+    const selected = getEffectiveSelectedEntries();
+    if (!selected.length) {
+        showToast('请先勾选要查重的文件夹或文件', { tone: 'warn', duration: 2600, placement: 'top-center' });
+        return;
+    }
+    const targets = buildDuplicateScanTargets(selected, state.cid);
+    if (!targets.length) {
+        showToast('没有可扫描的目录，请重新勾选', { tone: 'warn', duration: 2600, placement: 'top-center' });
+        return;
+    }
+    if (targets.length > DUPLICATE_SCAN_MAX_TARGETS) {
+        showToast(
+            `一次最多对 ${DUPLICATE_SCAN_MAX_TARGETS} 处目录查重，请少勾一些`,
+            { tone: 'warn', duration: 3000, placement: 'top-center' },
+        );
+        return;
+    }
+    await withDuplicatesPanel(controller => controller.open({ targets }));
+}
+
 function handleClick(event) {
+    // 点「更多」之外任何地方都先收起下拉（点开合按钮时按钮在 data-scraper-more 里，不受影响），
+    // 这样换网盘、点面包屑、点文件行进目录时菜单不会一直悬在列表上面。
+    if (!event.target?.closest?.('[data-scraper-more]')) closeSelectionMore();
     if (event.target?.id === 'scraper-identify-panel') {
         closeIdentifyPanel();
         return;
@@ -3774,8 +4028,31 @@ function handleClick(event) {
         return;
     }
     const actionButton = event.target.closest('[data-scraper-action]');
-    if (!actionButton) return;
+    if (!actionButton) {
+        closeSelectionMore();
+        return;
+    }
     const action = String(actionButton.dataset.scraperAction || '').trim();
+    if (action === 'toggle-more') {
+        toggleSelectionMore();
+        return;
+    }
+    if (actionButton.closest('#scraper-selection-more-menu')) {
+        // 菜单里的操作点完就收起，避免挡住了下面的文件列表还不知道已经点过。
+        closeSelectionMore();
+    }
+    if (action === 'open-share') {
+        void openShareForSelection();
+        return;
+    }
+    if (action === 'open-duplicates') {
+        void openDuplicatesForSelection();
+        return;
+    }
+    if (action === 'close-duplicates' || action.startsWith('dup-')) {
+        void withDuplicatesPanel(controller => controller.handleAction(action));
+        return;
+    }
     if (action === 'refresh') void loadEntries({ force: true });
     if (action === 'load-more-entries') void loadEntries({ more: true });
     if (action === 'back-top') scrollScraperToTop();
@@ -3852,6 +4129,13 @@ function handleClick(event) {
 }
 
 function handleChange(event) {
+    const dupPick = event.target.closest('[data-dup-pick]');
+    if (dupPick) {
+        const entryId = dupPick.dataset.dupPick || '';
+        const checked = !!dupPick.checked;
+        void withDuplicatesPanel(controller => controller.togglePick(entryId, checked));
+        return;
+    }
     const check = event.target.closest('[data-scraper-check]');
     if (check) {
         setSelected(check.dataset.scraperCheck, check.checked);
@@ -3913,6 +4197,17 @@ function handleChange(event) {
 
 function handleGlobalKeydown(event) {
     if (event.key !== 'Escape') return;
+    const moreMenu = $('scraper-selection-more-menu');
+    if (moreMenu && !moreMenu.classList.contains('hidden')) {
+        closeSelectionMore();
+        return;
+    }
+    // 查重是独占视图，Esc 等同于「退出查重」——列表都被收起了，退回列表最自然。
+    const page = $('page-scraper');
+    if (page && page.classList.contains('is-duplicates-mode')) {
+        closeDuplicatesPanelIfLoaded();
+        return;
+    }
     const batchPanel = $('scraper-batch-panel');
     if (batchPanel && !batchPanel.classList.contains('hidden')) {
         closeBatchPanel();

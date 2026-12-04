@@ -47,9 +47,14 @@ function setSettingsSectionOpen(card, open) {
     if (body) body.hidden = !nextOpen;
 }
 
+// 0.16.9 把「播放与点播」拆成「STRM 设置」和「Seerr 与极影视」，
+// 老版本记在 localStorage 里的 library 统一落到前一半，避免落到第一个分区。
+const SETTINGS_LEGACY_SECTION_KEYS = { library: 'strm' };
+
 function readRememberedSettingsSection() {
     try {
-        return String(localStorage.getItem(SETTINGS_OPEN_SECTION_STORAGE_KEY) || '').trim();
+        const raw = String(localStorage.getItem(SETTINGS_OPEN_SECTION_STORAGE_KEY) || '').trim();
+        return SETTINGS_LEGACY_SECTION_KEYS[raw] || raw;
     } catch (e) {
         return '';
     }
@@ -144,15 +149,21 @@ function buildSettingsSectionSummary(key) {
     switch (key) {
         case 'account':
             return buildAuthSectionSummary();
-        case 'library': {
+        case 'strm': {
             const base = settingsValue('strm_proxy_base_url');
             const rate = settingsValue('api_115_rate_limit_seconds');
-            const servarrConfigured = !!settingsValue('servarr_api_key') || !!latestSettingsSensitiveMeta.servarr_api_key;
             return [
                 base ? '对外地址已填' : '未填对外地址',
-                rate ? `限频 ${rate}s` : '',
+                rate ? `限频 ${rate}s` : '限频未填',
+            ].join(' · ');
+        }
+        case 'seerr': {
+            const servarrConfigured = !!settingsValue('servarr_api_key') || !!latestSettingsSensitiveMeta.servarr_api_key;
+            const bridgeOn = settingsChecked('emby_bridge_enabled');
+            return [
                 servarrConfigured ? '点播接口已开启' : '点播接口未开启',
-            ].filter(Boolean).join(' · ');
+                bridgeOn ? '极影视已启用' : '极影视未启用',
+            ].join(' · ');
         }
         case 'sources': {
             const total = String(document.getElementById('resource-source-total-count')?.textContent || '0').trim();
@@ -449,7 +460,7 @@ export function pickServarrSavepath(kind = 'movie') {
     openSettingsFolderPicker({
         provider: '115',
         initialPath: String(input?.value || ''),
-        title: isTv ? '选择电视剧点播保存目录' : '选择电影点播保存目录',
+        title: isTv ? '选择电视剧保存目录' : '选择电影保存目录',
         summary: '选择后会写成 115 网盘根目录下的相对路径（不带 /115 前缀）。',
         onPick: (picked) => applyPickedRelativePath(input, picked),
     });
@@ -569,6 +580,7 @@ function collectSettingsPayload({
         'notify_wecom_app_agent_id',
         'notify_wecom_app_secret',
         'notify_wecom_app_touser',
+        'notify_wecom_app_api_base',
         'tmdb_api_key',
         'tmdb_api_base_url',
         'tmdb_image_base_url',
@@ -600,7 +612,8 @@ function collectSettingsPayload({
         'servarr_tv_savepath',
         'emby_bridge_upstream',
         'emby_bridge_username',
-        'emby_bridge_password'
+        'emby_bridge_password',
+        'jys_inventory_refresh_hours'
     ];
     const sensitiveFieldSet = new Set(Array.isArray(sensitiveSettingFields) ? sensitiveSettingFields : []);
     standardIds.forEach((id) => {
@@ -664,6 +677,9 @@ function collectSettingsPayload({
 
     const rawTgSyncLimit = parseInt(document.getElementById('tg_channel_sync_limit')?.value || '', 10);
     cfg.tg_channel_sync_limit = Math.min(30, Math.max(1, Number.isFinite(rawTgSyncLimit) ? rawTgSyncLimit : 10));
+
+    const rawJysRefreshHours = parseInt(document.getElementById('jys_inventory_refresh_hours')?.value || '', 10);
+    cfg.jys_inventory_refresh_hours = Math.min(720, Math.max(1, Number.isFinite(rawJysRefreshHours) ? rawJysRefreshHours : 24));
 
     cfg.monitor_tasks = typeof getMonitorTasks === 'function' ? (getMonitorTasks() || []) : [];
 
@@ -2102,6 +2118,8 @@ export async function saveSettings({
         if (typeof refreshResourceState === 'function') void refreshResourceState({ allowSearch: false });
         if (typeof refreshSign115Status === 'function') void refreshSign115Status(false);
         refreshSettingsSectionSummaries();
+        // 刷新间隔改完，库存索引状态里的「每 N 小时自动刷新」要跟着变。
+        if (typeof window.loadJysInventoryStatus === 'function') void window.loadJysInventoryStatus();
         return true;
     }
 
