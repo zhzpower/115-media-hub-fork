@@ -683,6 +683,13 @@ RESOURCE_SHARE_LANDING_TIMEOUT_SECONDS = max(
 )
 # 夸克中转目录里补源副本的默认保留天数（0 = 不自动清理）
 DEFAULT_CROSS_COPY_STAGING_RETENTION_DAYS = 7
+# 跨盘复制并发（设置页可调，范围 1~8，保存即生效）：
+# - cross_copy_max_concurrent：全局同时运行的跨盘复制任务数，默认 3（原 2 略上调）
+# - cross_copy_download_parallel：单个任务内并行下载的分段数，默认 4（原 3 略上调）
+# 上传侧仍是单线程顺序分片，调太高只会互相抢带宽 / 触发取链限流。
+CROSS_COPY_MAX_CONCURRENT_DEFAULT = 3
+CROSS_COPY_DOWNLOAD_PARALLEL_DEFAULT = 4
+CROSS_COPY_CONCURRENCY_HARD_LIMIT = 8
 RESOURCE_JOB_STALE_RECOVER_SECONDS = max(
     30,
     min(7 * 24 * 3600, int(os.environ.get("RESOURCE_JOB_STALE_RECOVER_SECONDS", 300) or 300)),
@@ -952,6 +959,8 @@ _SETTINGS_CONFIG_KEY_ORDER_AFTER_AUTH: Tuple[str, ...] = (
     "notify_push_enabled",
     "notify_monitor_enabled",
     "notify_channel",
+    "cross_copy_max_concurrent",
+    "cross_copy_download_parallel",
     "notify_wecom_webhook",
     "notify_wecom_app_corp_id",
     "notify_wecom_app_agent_id",
@@ -966,7 +975,10 @@ _SETTINGS_CONFIG_KEY_ORDER_AFTER_AUTH: Tuple[str, ...] = (
     "servarr_default_savepath",
     "servarr_movie_savepath",
     "servarr_tv_savepath",
-    # 极影视库存索引自动刷新间隔（小时）
+    # 影视库接入（多库列表）与库存索引自动刷新间隔（小时）
+    "media_libraries",
+    "emby_bridge_enabled",
+    "emby_bridge_allow_public",
     "jys_inventory_refresh_hours",
     # 其他页面维护的数据
     "mount_points",
@@ -1028,6 +1040,7 @@ def default_config() -> Dict[str, Any]:
         "servarr_default_savepath": "",
         "servarr_movie_savepath": "",
         "servarr_tv_savepath": "",
+        "media_libraries": [],
         "jys_inventory_refresh_hours": JYS_INVENTORY_REFRESH_HOURS_DEFAULT,
         "strm_proxy_base_url": "",
         "api_115_rate_limit_seconds": API_115_RATE_LIMIT_SECONDS,
@@ -1111,6 +1124,9 @@ def default_config() -> Dict[str, Any]:
         # 夸克中转目录（云下载/跨盘中转）里补源副本的保留天数：0 = 不自动清理。
         # 成功复制会自动删源文件，取消/失败为续传保留，超期由定时任务兜底清理。
         "cross_copy_staging_retention_days": 7,
+        # 跨盘复制并发：全局同时运行的任务数 / 单任务内并行下载分段数（1~8，保存即生效）
+        "cross_copy_max_concurrent": CROSS_COPY_MAX_CONCURRENT_DEFAULT,
+        "cross_copy_download_parallel": CROSS_COPY_DOWNLOAD_PARALLEL_DEFAULT,
         "scraper_noise_phrases": [],
         "scraper_standalone_noise_words": [],
     }
@@ -2492,7 +2508,9 @@ SUBSCRIPTION_ORGANIZE_OPTION_DEFAULTS: Dict[str, Any] = {
 # 「优先跨盘」（prefer）已删除：同盘有资源时转存是服务端秒传，跨盘要下载再上传，
 # 命中也复制纯属浪费；且注册判缺用导入前状态，会和同盘导入重复下载同一批集。
 SUBSCRIPTION_CROSS_COPY_MODES = ("off", "fallback")
-SUBSCRIPTION_CROSS_COPY_SOURCE_PROVIDERS = ("quark",)
+# 订阅跨盘补源已接通的源网盘（顺序即优先级：前一个补到就停）。
+# 夸克与阿里云盘的分享协议都已接入；115 分享本身要走 115 自己的转存链路，不在此列。
+SUBSCRIPTION_CROSS_COPY_SOURCE_PROVIDERS = ("quark", "aliyun")
 
 
 def normalize_subscription_cross_copy_mode(value: Any) -> str:
@@ -3111,6 +3129,31 @@ def _normalize_cross_copy_staging_retention_config(merged: Dict[str, Any]) -> No
     )
 
 
+def clamp_cross_copy_concurrency(value: Any, default: int) -> int:
+    """跨盘复制并发数归一化：空白 / 非数字回落默认，数字夹到 1~8。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return int(default)
+    try:
+        number = int(float(str(value).strip()))
+    except (TypeError, ValueError, OverflowError):
+        return int(default)
+    return max(1, min(CROSS_COPY_CONCURRENCY_HARD_LIMIT, number))
+
+
+def _normalize_cross_copy_concurrency_config(merged: Dict[str, Any], raw_cfg: Dict[str, Any]) -> None:
+    """两个并发项：显式配置优先；老配置缺键时读环境变量一次，避免升级后 env 失效。"""
+    specs = (
+        ("cross_copy_max_concurrent", CROSS_COPY_MAX_CONCURRENT_DEFAULT, "CROSS_COPY_MAX_CONCURRENT"),
+        ("cross_copy_download_parallel", CROSS_COPY_DOWNLOAD_PARALLEL_DEFAULT, "CROSS_COPY_DOWNLOAD_PARALLEL"),
+    )
+    for key, default, env_name in specs:
+        if key in raw_cfg:
+            merged[key] = clamp_cross_copy_concurrency(raw_cfg.get(key), default)
+            continue
+        env_value = str(os.environ.get(env_name, "") or "").strip()
+        merged[key] = clamp_cross_copy_concurrency(env_value, default) if env_value else default
+
+
 def get_mount_prefix(cfg: Dict[str, Any], provider: str) -> str:
     provider_key = normalize_mount_provider(provider)
     if not provider_key:
@@ -3252,9 +3295,120 @@ def normalize_scraper_noise_words(value: Any) -> List[str]:
     return normalized
 
 
+# ---------------------------------------------------------------- 影视库列表（多库）
+
+# 类型只决定设置页提示文案与默认名称，协议层统一按 Emby 接口处理。
+MEDIA_LIBRARY_TYPES: Tuple[str, ...] = ("jys", "emby", "jellyfin", "fnos")
+
+_MEDIA_LIBRARY_TYPE_LABELS = {
+    "jys": "极影视",
+    "emby": "Emby",
+    "jellyfin": "Jellyfin",
+    "fnos": "飞牛影视",
+}
+
+MEDIA_LIBRARY_MAX_COUNT = 8
+
+
+def normalize_media_library_upstream(value: Any) -> str:
+    """补协议、去尾斜杠。地址可以带路径（如飞牛影视的 ``/emby``）。"""
+    text = str(value or "").strip().rstrip("/")
+    if not text:
+        return ""
+    if not re.match(r"^https?://", text, flags=re.IGNORECASE):
+        text = "http://" + text
+    return text
+
+
+def _media_library_id(upstream: str, username: str, index: int) -> str:
+    """按「地址 + 账号 + 位置」派生稳定 id：改名/改密码不会让库存行错位。"""
+    seed = f"{upstream}\n{username}\n{index}"
+    return "ml_" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
+
+
+def normalize_media_libraries(
+    value: Any, legacy_cfg: Dict[str, Any] = None
+) -> List[Dict[str, Any]]:
+    """规整影视库列表：``[{id, name, type, upstream, username, password, enabled}]``。
+
+    - id 必须稳定：前端提交时带，缺失时按地址 + 账号 + 位置派生；
+    - ``value is None`` 表示老配置（还没有这个键），此时若存在老的
+      ``emby_bridge_*`` 字段就自动迁移成第一条；用户主动删空列表（``[]``）不会被复活。
+    """
+    migrate_legacy = value is None
+    raw_items = value
+    if isinstance(raw_items, str):
+        try:
+            raw_items = json.loads(raw_items)
+        except Exception:
+            raw_items = []
+    if not isinstance(raw_items, list):
+        raw_items = []
+
+    libraries: List[Dict[str, Any]] = []
+    seen_ids: Set[str] = set()
+    for index, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        upstream = normalize_media_library_upstream(item.get("upstream", ""))
+        username = str(item.get("username", "") or "").strip()
+        password = str(item.get("password", "") or "")
+        lib_type = str(item.get("type", "") or "").strip().lower()
+        if lib_type not in MEDIA_LIBRARY_TYPES:
+            lib_type = "emby"
+        name = str(item.get("name", "") or "").strip() or _MEDIA_LIBRARY_TYPE_LABELS[lib_type]
+        lib_id = str(item.get("id", "") or "").strip()
+        suffix = 0
+        while not lib_id or lib_id in seen_ids:
+            lib_id = _media_library_id(upstream, username, index + suffix)
+            suffix += 1
+        seen_ids.add(lib_id)
+        libraries.append({
+            "id": lib_id,
+            "name": name[:60],
+            "type": lib_type,
+            "upstream": upstream,
+            "username": username,
+            "password": password,
+            "enabled": bool(item.get("enabled", True)),
+        })
+        if len(libraries) >= MEDIA_LIBRARY_MAX_COUNT:
+            break
+
+    if not migrate_legacy or not isinstance(legacy_cfg, dict):
+        return libraries
+
+    # 0.16.22 及之前是「单库 + 一组 emby_bridge_* 字段」，升级后迁移成列表第一条。
+    legacy_upstream = normalize_media_library_upstream(legacy_cfg.get("emby_bridge_upstream", ""))
+    legacy_user = str(legacy_cfg.get("emby_bridge_username", "") or "").strip()
+    legacy_pwd = str(legacy_cfg.get("emby_bridge_password", "") or "")
+    if not (legacy_upstream or legacy_user or legacy_pwd):
+        return []
+    return [{
+        "id": _media_library_id(legacy_upstream, legacy_user, 0),
+        "name": "极影视",
+        "type": "jys",
+        "upstream": legacy_upstream,
+        "username": legacy_user,
+        "password": legacy_pwd,
+        "enabled": True,
+    }]
+
+
+def media_libraries_from_config(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """读规整后的库列表；直接传未 normalize 的 dict 时按老字段兜底迁移。"""
+    source = cfg if isinstance(cfg, dict) else {}
+    if "media_libraries" in source:
+        return normalize_media_libraries(source.get("media_libraries") or [], source)
+    return normalize_media_libraries(None, source)
+
+
 def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     merged = default_config()
-    merged.update(cfg or {})
+    raw_cfg = cfg if isinstance(cfg, dict) else {}
+    # 用原始配置判断「有没有这个键」：老配置没有 → 迁移；用户删空列表 → 保持为空。
+    raw_media_libraries = raw_cfg.get("media_libraries", None)
+    merged.update(raw_cfg)
 
     if "webhook_secret" not in merged:
         merged["webhook_secret"] = ""
@@ -3343,6 +3497,8 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     merged["jys_inventory_refresh_hours"] = max(
         JYS_INVENTORY_REFRESH_HOURS_MIN, min(JYS_INVENTORY_REFRESH_HOURS_MAX, jys_refresh_hours)
     )
+    # 影视库列表：老配置（没有这个键）从 emby_bridge_* 迁移一条；用户删空则保持为空。
+    merged["media_libraries"] = normalize_media_libraries(raw_media_libraries, merged)
     if "ai_match_enabled" not in merged:
         merged["ai_match_enabled"] = False
     if "ai_match_base_url" not in merged:
@@ -3466,6 +3622,7 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     _normalize_cross_copy_temp_dir_config(merged)
     _normalize_cross_copy_notify_config(merged)
     _normalize_cross_copy_staging_retention_config(merged)
+    _normalize_cross_copy_concurrency_config(merged, raw_cfg)
     merged["cross_copy_delete_source_after"] = normalize_bool(
         merged.get("cross_copy_delete_source_after", True), default=True
     )
@@ -3599,6 +3756,16 @@ def normalize_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         fallback=TG_CHANNEL_SYNC_LIMIT_DEFAULT,
     )
     merged["provider_enabled"] = normalize_provider_enabled_config(merged)
+    # 升级兼容：旧配置里阿里云盘默认写成了「未启用」，即使已经扫码登录过。
+    # 只在首次迁移（尚未写入标记）且确实有阿里凭据时自动打开一次；之后用户在
+    # 设置页手动关掉会带上标记，不再被改回来。
+    if not merged.get("aliyun_provider_enabled_migrated"):
+        if str(merged.get("aliyun_refresh_token", "") or "").strip():
+            enabled_map = dict(merged.get("provider_enabled") or {})
+            if not enabled_map.get("aliyun"):
+                enabled_map["aliyun"] = True
+                merged["provider_enabled"] = enabled_map
+            merged["aliyun_provider_enabled_migrated"] = True
     stored_pw = str(merged.get("password", "") or "")
     if stored_pw and not is_password_hashed(stored_pw):
         merged["password"] = hash_password(stored_pw)
@@ -7694,6 +7861,7 @@ def format_monitor_trigger(trigger: str) -> str:
         "manual": "手动触发",
         "webhook": "Webhook 触发",
         "resource": "资源中心触发",
+        "subscription": "订阅任务",
         "cron": "定时触发",
         "queued": "队列触发",
         "change": "刮削变更同步",
@@ -7781,7 +7949,7 @@ async def write_monitor_task_header(
         ),
         "info",
     )
-    if payload and trigger in ("webhook", "resource"):
+    if payload and trigger in ("webhook", "resource", "subscription"):
         title = str(payload.get("title", "") or "").strip()
         sharetitle = normalize_relative_path(payload.get("sharetitle", ""))
         if sharetitle and is_resource_title_link_like(sharetitle):
@@ -7795,7 +7963,11 @@ async def write_monitor_task_header(
         if refresh_target_type:
             webhook_bits.append(f"类型: {refresh_target_type}")
         if webhook_bits:
-            prefix = "Webhook" if trigger == "webhook" else "资源导入"
+            prefix = (
+                "Webhook"
+                if trigger == "webhook"
+                else ("资源导入" if trigger == "resource" else "订阅入库")
+            )
             await write_monitor_log(f"{prefix}: {' | '.join(webhook_bits)}", "info")
     elif payload and trigger == "manual":
         savepaths = payload.get("savepaths")
