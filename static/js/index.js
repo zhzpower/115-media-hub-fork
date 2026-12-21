@@ -100,6 +100,8 @@
         let monitorFolderLoadingMore = false;
         let monitorFolderCreateBusy = false;
         let resourceModalLinkType = '';
+        // 资源中心「跨盘保存」时用户选的目标网盘；空字符串表示跟源盘一致（直接转存到源盘）。
+        let resourceTargetProvider = '';
         let resourceShareEntriesByParent = { '0': [] };
         let resourceShareEntryIndex = {};
         let resourceShareExpanded = {};
@@ -1170,6 +1172,175 @@
                     el.setAttribute('placeholder', originPlaceholder);
                     el.dataset.sensitiveConfigured = '0';
                 }
+            });
+        }
+
+        // ---- 已保存密钥的按需查看 / 复制 ----
+        // /get_settings 下发时敏感值一律为空；这里只在用户点击「显示 / 复制」时
+        // 按字段名向后端取单个值，避免把所有密钥一次性塞进页面 DOM。
+        const SECRET_VALUE_CACHE = new Map();
+
+        function settingsSecretToolsHtml(key, { libraryId = '', configured = null } = {}) {
+            const safeKey = escapeHtml(String(key || ''));
+            const safeLib = escapeHtml(String(libraryId || ''));
+            const configuredAttr = configured === true ? ' data-secret-configured="1"' : (configured === false ? ' data-secret-configured="0"' : '');
+            return '<span class="settings-secret-tools"' + configuredAttr + '>' +
+                '<button type="button" class="settings-secret-btn" data-secret-action="toggle" data-secret-key="' + safeKey +
+                '" data-secret-library-id="' + safeLib + '" onclick="toggleSettingSecretVisibility(this)">显示</button>' +
+                '<button type="button" class="settings-secret-btn" data-secret-action="copy" data-secret-key="' + safeKey +
+                '" data-secret-library-id="' + safeLib + '" onclick="copySettingSecret(this)">复制</button>' +
+                '</span>';
+        }
+
+        function findSettingSecretInput(key, libraryId = '') {
+            const token = String(key || '').trim();
+            const libId = String(libraryId || '').trim();
+            if (token === 'media_library_password') {
+                const cards = document.querySelectorAll('#media-library-list [data-media-library]');
+                for (let i = 0; i < cards.length; i += 1) {
+                    if (String(cards[i].dataset.libraryId || '') !== libId) continue;
+                    return cards[i].querySelector('[data-media-library-field="password"]');
+                }
+                return null;
+            }
+            return document.getElementById(token);
+        }
+
+        async function fetchSettingSecretValue(key, libraryId = '') {
+            const cacheKey = String(key || '') + '|' + String(libraryId || '');
+            if (SECRET_VALUE_CACHE.has(cacheKey)) return SECRET_VALUE_CACHE.get(cacheKey);
+            const url = '/settings/secret/' + encodeURIComponent(String(key || '')) +
+                (libraryId ? '?library_id=' + encodeURIComponent(String(libraryId)) : '');
+            const data = await window.MediaHubApi.getJson(url);
+            if (!data || data.ok === false) throw new Error(data?.error || '读取失败');
+            const value = String(data.value || '');
+            SECRET_VALUE_CACHE.set(cacheKey, value);
+            return value;
+        }
+
+        function clearSettingSecretCache() {
+            SECRET_VALUE_CACHE.clear();
+        }
+
+        async function toggleSettingSecretVisibility(button) {
+            if (!button || button.disabled) return;
+            const key = String(button.dataset.secretKey || '').trim();
+            const libraryId = String(button.dataset.secretLibraryId || '').trim();
+            const input = findSettingSecretInput(key, libraryId);
+            if (!key || !input) return;
+            if (input.type === 'text') {
+                if (input.dataset.secretAutoFilled === '1') {
+                    input.value = '';
+                    delete input.dataset.secretAutoFilled;
+                }
+                input.type = 'password';
+                button.textContent = '显示';
+                return;
+            }
+            if (!String(input.value || '').trim()) {
+                const originText = button.textContent;
+                button.disabled = true;
+                button.textContent = '读取中…';
+                try {
+                    const value = await fetchSettingSecretValue(key, libraryId);
+                    if (!value) {
+                        showToast('尚未保存内容，填入后点「保存全部配置」即可', { tone: 'info', duration: 2400, placement: 'top-center' });
+                        return;
+                    }
+                    input.value = value;
+                    input.dataset.secretAutoFilled = '1';
+                } catch (error) {
+                    showToast('读取失败：' + (error?.message || '请稍后重试'), { tone: 'error', duration: 3000, placement: 'top-center' });
+                    return;
+                } finally {
+                    button.disabled = false;
+                    button.textContent = originText;
+                }
+            }
+            input.type = 'text';
+            button.textContent = '隐藏';
+        }
+
+        async function copySettingSecret(button) {
+            if (!button || button.disabled) return;
+            const key = String(button.dataset.secretKey || '').trim();
+            const libraryId = String(button.dataset.secretLibraryId || '').trim();
+            const input = findSettingSecretInput(key, libraryId);
+            if (!key) return;
+            let value = String(input?.value || '').trim();
+            const originText = button.textContent;
+            if (!value) {
+                button.disabled = true;
+                button.textContent = '读取中…';
+                try {
+                    value = String(await fetchSettingSecretValue(key, libraryId) || '').trim();
+                } catch (error) {
+                    showToast('读取失败：' + (error?.message || '请稍后重试'), { tone: 'error', duration: 3000, placement: 'top-center' });
+                    return;
+                } finally {
+                    button.disabled = false;
+                    button.textContent = originText;
+                }
+            }
+            if (!value) {
+                showToast('尚未保存内容，无法复制', { tone: 'info', duration: 2400, placement: 'top-center' });
+                return;
+            }
+            try {
+                if (!navigator.clipboard?.writeText) throw new Error('当前浏览器不支持剪贴板接口');
+                await navigator.clipboard.writeText(value);
+                button.textContent = '已复制';
+                window.setTimeout(() => {
+                    if (button.textContent === '已复制') button.textContent = originText;
+                }, 1600);
+                showToast('已复制到剪贴板', { tone: 'success', duration: 2000, placement: 'top-center' });
+            } catch (clipError) {
+                if (typeof showAppPrompt === 'function') {
+                    showAppPrompt('复制失败，请手动复制：', value);
+                } else {
+                    showToast('复制失败：' + (clipError?.message || '请稍后重试'), { tone: 'error', duration: 3000, placement: 'top-center' });
+                }
+            }
+        }
+
+        function bindSettingSecretEditCleanup() {
+            if (window.__settingsSecretEditBound) return;
+            window.__settingsSecretEditBound = true;
+            document.addEventListener('input', (event) => {
+                const input = event.target;
+                if (input && input.dataset && input.dataset.secretAutoFilled === '1') {
+                    delete input.dataset.secretAutoFilled;
+                }
+            }, true);
+        }
+
+        function applySecretFieldDecorators() {
+            const page = document.getElementById('page-settings');
+            if (!page) return;
+            bindSettingSecretEditCleanup();
+            page.querySelectorAll('input[type="password"]').forEach((input) => {
+                if (!input || input.id === 'password') return; // 管理密码是哈希，不可查看
+                if (input.closest('[data-media-library]')) return; // 库卡片自行带工具按钮
+                const key = String(input.id || '').trim();
+                if (!key || input.dataset.secretDecorated === '1') return;
+                input.dataset.secretDecorated = '1';
+                const holder = document.createElement('span');
+                holder.innerHTML = settingsSecretToolsHtml(key);
+                const tools = holder.firstElementChild;
+                if (tools) input.insertAdjacentElement('afterend', tools);
+            });
+        }
+
+        function resetAutoFilledSettingSecrets() {
+            const page = document.getElementById('page-settings');
+            if (!page) return;
+            page.querySelectorAll('input[data-secret-auto-filled="1"]').forEach((input) => {
+                input.value = '';
+                delete input.dataset.secretAutoFilled;
+                input.type = 'password';
+                const tools = input.parentElement?.querySelector('.settings-secret-tools');
+                const toggle = tools?.querySelector('[data-secret-action="toggle"]');
+                if (toggle) toggle.textContent = '显示';
             });
         }
 
@@ -2318,7 +2489,7 @@
             document.getElementById('help-modal').classList.remove('hidden');
         }
 
-        // 设置页「STRM 设置 / Seerr 与极影视」的分区说明：内容较长，收进 i 按钮，
+        // 设置页「STRM 设置 / Seerr 与影视库」的分区说明：内容较长，收进 i 按钮，
         // 一级界面只留字段名，不再平铺大段说明。
         const STRM_SETTINGS_HELP_HTML = `
             <div class="help-rich-section">
@@ -2384,27 +2555,34 @@
         const JYS_BRIDGE_HELP_HTML = `
             <div class="help-rich-section">
                 <div class="help-rich-title">干什么用的</div>
-                <div class="help-rich-text">复用极影视已经建好的媒体库索引，做两件事：</div>
+                <div class="help-rich-text">复用影视库里已经建好的索引（极影视 / Emby / Jellyfin 都能接），做两件事：</div>
                 <div class="help-rich-row">
                     <span class="help-rich-key">① 库存判重</span>
                     <span class="help-rich-text">「资源推荐」页标出哪部片你库里已经有了，避免重复订阅。</span>
                 </div>
                 <div class="help-rich-row">
                     <span class="help-rich-key">② Emby 桥</span>
-                    <span class="help-rich-text">让 Seerr 把极影视当成一台 Emby 服务器读索引判重。</span>
+                    <span class="help-rich-text">Seerr 不认的库（如极影视）在这里转成 Emby 协议，让它能读索引判重。</span>
                 </div>
-                <div class="help-rich-text">全程只读：不写回极影视、不代理播放。</div>
+                <div class="help-rich-text">全程只读：不写回影视库、不代理播放。</div>
+            </div>
+            <div class="help-rich-section">
+                <div class="help-rich-title">能接哪些库</div>
+                <div class="help-rich-text"><b>极影视</b>（极空间）、<b>Emby</b>、<b>Jellyfin</b> 都走 Emby 协议，填地址和账号即可。</div>
+                <div class="help-rich-text">Seerr 本身就能直连 Emby / Jellyfin / Plex，这时候接进来只是为了「资源推荐」页的已有角标与库存索引，不必再让 Seerr 走桥。</div>
+                <div class="help-rich-text">飞牛影视<b>没有</b> Emby 兼容接口（它走私有 API，第三方接入要单独适配），直接填 <code>http://IP:5666</code> 连不上；推荐在飞牛上装一个 Emby / Jellyfin 读同一批媒体文件，再把它填进来。飞牛原生接口排在后续。</div>
             </div>
             <div class="help-rich-section">
                 <div class="help-rich-title">首次配置顺序</div>
-                <div class="help-rich-text">1）填极影视地址（通常 <code>http://极空间内网IP:8021</code>）与媒体库账号密码（不是极空间登录号）。</div>
-                <div class="help-rich-text">2）点「测试连通性」确认能登录并读到媒体库列表。</div>
-                <div class="help-rich-text">3）点「立即刷新库存索引」。首次启用必须点一次，之后按「库存索引自动刷新间隔」定时刷新（默认每 24 小时一次）。</div>
+                <div class="help-rich-text">1）点「添加影视库」，选类型并填地址与媒体库账号密码（极影视通常 <code>http://极空间内网IP:8021</code>，账号不是极空间登录号；Emby / Jellyfin 默认 8096 端口）。</div>
+                <div class="help-rich-text">2）点该库的「测试连通性」确认能登录并读到媒体库列表。</div>
+                <div class="help-rich-text">3）保存配置，再点「立即刷新库存索引」。首次启用必须点一次，之后按「库存索引自动刷新间隔」定时刷新（默认每 24 小时一次）。</div>
+                <div class="help-rich-text">可以添加多个库，库存判重按「任一库有就算已有」合并；不想参与索引的库取消勾选「参与库存索引」即可。</div>
             </div>
             <div class="help-rich-section">
                 <div class="help-rich-title">Seerr 侧怎么接</div>
-                <div class="help-rich-text">Seerr「设置 → 媒体服务器」添加一台 <code>Emby</code> 服务器：地址填本面板地址，URL Base 填 <code>emby-bridge</code>，账号密码填极影视的媒体库账号。同步后库里已有的片会显示「可获得」而不是「可请求」。</div>
-                <div class="help-rich-text">桥只负责判重，下载与补源仍走上面的 Radarr / Sonarr 点播对接；关掉总开关后桥与推荐页判重立即失效，不影响其它功能。</div>
+                <div class="help-rich-text">Seerr「设置 → 媒体服务器」添加一台 <code>Emby</code> 服务器：地址填本面板地址，URL Base 填 <code>emby-bridge</code>，账号密码填<b>第一个启用的库</b>的媒体库账号（Seerr 一台服务器只能指一个地址，多库里由第一条承担判重）。同步后库里已有的片会显示「可获得」而不是「可请求」。</div>
+                <div class="help-rich-text">Seerr 本身就能直连 Emby / Jellyfin，那种情况下桥可以不启用。桥只负责判重，下载与补源仍走上面的 Radarr / Sonarr 点播对接；关掉总开关后桥与推荐页判重立即失效，不影响其它功能。</div>
             </div>
             <div class="help-rich-section">
                 <div class="help-rich-title">影视文件夹里要不要放 NFO</div>
@@ -2420,7 +2598,7 @@
         `;
 
         function showJysBridgeHelp() {
-            showHelpHtml('极影视接入说明', JYS_BRIDGE_HELP_HTML);
+            showHelpHtml('影视库接入说明', JYS_BRIDGE_HELP_HTML);
         }
 
         // 内容为固定文案（无用户输入），因此这里用 innerHTML 渲染分节结构。
@@ -3684,52 +3862,193 @@
             showToast('PanSou 测试模块加载失败，请刷新页面后重试', { tone: 'error', duration: 3200, placement: 'top-center' });
         }
 
-        // Emby 兼容桥：用表单里的地址 + 媒体库账号密码登录一次极影视，读一次库列表。
-        // 不读已保存配置里的旧值（密码除外，留空时后端沿用），便于「改完先测再保存」。
-        async function testEmbyBridgeConnection() {
-            const btn = document.getElementById('emby-bridge-test-btn');
-            const statusEl = document.getElementById('emby-bridge-test-status');
-            if (!statusEl) return;
-            if (btn && btn.disabled) return;
-            const upstream = document.getElementById('emby_bridge_upstream')?.value?.trim() || '';
-            const username = document.getElementById('emby_bridge_username')?.value?.trim() || '';
-            const password = document.getElementById('emby_bridge_password')?.value || '';
-            if (btn) {
-                btn.disabled = true;
-                btn.textContent = '测试中…';
+        // ---------------------------------------------------------------- 影视库列表
+        // 配置结构：[{id, name, type, upstream, username, password, enabled}]。
+        // 密码不回填：输入框留空 = 沿用已保存的那份（后端按 id 匹配保留）。
+        const MEDIA_LIBRARY_TYPE_META = {
+            jys: { label: '极影视', hint: '极空间内网地址，通常是 http://192.168.x.x:8021；账号是极影视的媒体库账号，不是极空间登录号' },
+            emby: { label: 'Emby', hint: '例如 http://192.168.x.x:8096（Emby 默认端口）' },
+            jellyfin: { label: 'Jellyfin', hint: '例如 http://192.168.x.x:8096（Jellyfin 默认端口）' },
+            fnos: { label: '飞牛影视', hint: '飞牛影视只有私有接口（5666 端口），没有 Emby 兼容层，填这里连不上。可先在飞牛上装 Emby / Jellyfin 读同一批文件，再填那个地址；飞牛原生接口待后续适配' },
+        };
+
+        function mediaLibraryTypeMeta(type) {
+            return MEDIA_LIBRARY_TYPE_META[String(type || '').toLowerCase()] || MEDIA_LIBRARY_TYPE_META.emby;
+        }
+
+        function newMediaLibraryId() {
+            return 'ml_' + Math.random().toString(36).slice(2, 10);
+        }
+
+        function mediaLibraryCardHtml(lib) {
+            const rawType = String(lib.type || '').toLowerCase();
+            const type = MEDIA_LIBRARY_TYPE_META[rawType] ? rawType : 'emby';
+            const rawLibId = String(lib.id || '') || newMediaLibraryId();
+            const libId = escapeHtml(rawLibId);
+            const name = escapeHtml(String(lib.name || mediaLibraryTypeMeta(type).label));
+            const upstream = escapeHtml(String(lib.upstream || ''));
+            const username = escapeHtml(String(lib.username || ''));
+            const passwordConfigured = !!lib.password_configured || !!String(lib.password || '');
+            const typeOptions = Object.keys(MEDIA_LIBRARY_TYPE_META).map((value) =>
+                `<option value="${value}"${value === type ? ' selected' : ''}>${MEDIA_LIBRARY_TYPE_META[value].label}</option>`
+            ).join('');
+            return `
+                <div class="rounded-xl border border-slate-700 p-3 space-y-3" data-media-library data-library-id="${libId}">
+                    <div class="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <input data-media-library-field="name" value="${name}" class="flex-1 bg-slate-900 border-slate-700 rounded-xl p-3 text-sm" placeholder="名称（自己看得懂就行）">
+                        <select data-media-library-field="type" onchange="syncMediaLibraryTypeHint(this)" class="bg-slate-900 border-slate-700 rounded-xl p-3 text-sm">
+                            ${typeOptions}
+                        </select>
+                        <label class="flex items-center gap-2 cursor-pointer text-xs text-slate-400 whitespace-nowrap">
+                            <input type="checkbox" data-media-library-field="enabled" class="toggle-checkbox"${lib.enabled === false ? '' : ' checked'}>
+                            参与库存索引
+                        </label>
+                        <button type="button" onclick="removeMediaLibrary(this)" class="px-3 py-3 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs leading-5 text-slate-300 whitespace-nowrap">删除</button>
+                    </div>
+                    <div class="block">
+                        <span class="text-xs text-slate-500" data-media-library-hint>${escapeHtml(mediaLibraryTypeMeta(type).hint)}</span>
+                        <input data-media-library-field="upstream" value="${upstream}" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm mt-1" placeholder="http://IP:端口">
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input data-media-library-field="username" value="${username}" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm" placeholder="媒体库账号">
+                        <div class="min-w-0">
+                            <input data-media-library-field="password" type="password" autocomplete="new-password" value="" class="w-full bg-slate-900 border-slate-700 rounded-xl p-3 text-sm" placeholder="${passwordConfigured ? '密码已保存，留空不修改' : '媒体库密码'}">
+                            ${settingsSecretToolsHtml('media_library_password', { libraryId: rawLibId, configured: passwordConfigured })}
+                        </div>
+                    </div>
+                    <div class="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <button type="button" onclick="testMediaLibrary(this)" class="px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs leading-5 font-bold whitespace-nowrap">测试连通性</button>
+                        <span class="text-[11px] text-slate-500">只读不写，不影响已保存的配置</span>
+                    </div>
+                    <div data-media-library-status class="hidden"></div>
+                </div>`;
+        }
+
+        function renderMediaLibraries(libraries) {
+            const list = document.getElementById('media-library-list');
+            const empty = document.getElementById('media-library-empty');
+            if (!list) return;
+            const items = Array.isArray(libraries)
+                ? libraries.filter((lib) => lib && typeof lib === 'object')
+                : [];
+            list.innerHTML = items.map(mediaLibraryCardHtml).join('');
+            if (empty) empty.classList.toggle('hidden', items.length > 0);
+        }
+
+        function addMediaLibrary() {
+            const list = document.getElementById('media-library-list');
+            if (!list) return;
+            const holder = document.createElement('div');
+            holder.innerHTML = mediaLibraryCardHtml({
+                id: newMediaLibraryId(),
+                name: '极影视',
+                type: 'jys',
+                enabled: true,
+            });
+            const card = holder.firstElementChild;
+            if (!card) return;
+            list.appendChild(card);
+            const empty = document.getElementById('media-library-empty');
+            if (empty) empty.classList.add('hidden');
+            card.querySelector('[data-media-library-field="upstream"]')?.focus();
+            if (typeof window.markSettingsDirty === 'function') window.markSettingsDirty();
+        }
+
+        function removeMediaLibrary(button) {
+            const card = button?.closest('[data-media-library]');
+            if (card) card.remove();
+            const list = document.getElementById('media-library-list');
+            const empty = document.getElementById('media-library-empty');
+            if (empty && list) empty.classList.toggle('hidden', list.children.length > 0);
+            if (typeof window.markSettingsDirty === 'function') window.markSettingsDirty();
+            if (typeof showToast === 'function') {
+                showToast('已移除，点「保存全部配置」生效', { tone: 'success', duration: 2400, placement: 'top-center' });
             }
+        }
+
+        function syncMediaLibraryTypeHint(select) {
+            const card = select?.closest('[data-media-library]');
+            const hintEl = card?.querySelector('[data-media-library-hint]');
+            if (hintEl) hintEl.textContent = mediaLibraryTypeMeta(select.value).hint;
+        }
+
+        function collectMediaLibraries() {
+            const list = document.getElementById('media-library-list');
+            if (!list) return [];
+            return Array.from(list.querySelectorAll('[data-media-library]')).map((card) => {
+                const field = (name) => card.querySelector('[data-media-library-field="' + name + '"]');
+                return {
+                    id: String(card.dataset.libraryId || ''),
+                    name: String(field('name')?.value || '').trim(),
+                    type: String(field('type')?.value || 'emby'),
+                    upstream: String(field('upstream')?.value || '').trim(),
+                    username: String(field('username')?.value || '').trim(),
+                    password: String(field('password')?.value || ''),
+                    enabled: !!field('enabled')?.checked,
+                };
+            });
+        }
+
+        // 用一个库的当前表单值登录一次、读一次库列表；不影响已保存配置。
+        async function testMediaLibrary(button) {
+            const card = button?.closest('[data-media-library]');
+            const statusEl = card?.querySelector('[data-media-library-status]');
+            if (!card || !statusEl || button.disabled) return;
+            const field = (name) => card.querySelector('[data-media-library-field="' + name + '"]');
+            button.disabled = true;
+            button.textContent = '测试中…';
             statusEl.classList.remove('hidden');
-            statusEl.className = 'mt-2 tg-proxy-status';
-            statusEl.innerHTML = '<div class="tg-proxy-status-title">正在连接极影视…</div>';
+            statusEl.className = 'tg-proxy-status mt-1';
+            statusEl.innerHTML = '<div class="tg-proxy-status-title">正在连接影视库…</div>';
             try {
                 const data = await window.MediaHubApi.postJson('/settings/emby_bridge/test', {
-                    emby_bridge_upstream: upstream,
-                    emby_bridge_username: username,
-                    emby_bridge_password: password,
+                    library_id: String(card.dataset.libraryId || ''),
+                    upstream: String(field('upstream')?.value || '').trim(),
+                    username: String(field('username')?.value || '').trim(),
+                    password: String(field('password')?.value || ''),
                 });
                 const libraries = Array.isArray(data.libraries) ? data.libraries : [];
                 const latency = formatDurationText(Number(data.latency_ms || 0));
-                statusEl.className = 'mt-2 tg-proxy-status tg-proxy-status--success';
+                statusEl.className = 'tg-proxy-status mt-1 tg-proxy-status--success';
                 statusEl.innerHTML = `
                     <div class="tg-proxy-status-title">${escapeHtml(String(data.msg || '连接成功'))}${latency ? ` · ${escapeHtml(latency)}` : ''}</div>
                     <div class="tg-proxy-status-meta">${libraries.length ? `媒体库：${escapeHtml(libraries.join(' / '))}` : '未返回媒体库列表'}</div>
                 `;
-                showToast('极影视连接正常', { tone: 'success', duration: 2200, placement: 'top-center' });
+                showToast('影视库连接正常', { tone: 'success', duration: 2200, placement: 'top-center' });
             } catch (e) {
-                statusEl.className = 'mt-2 tg-proxy-status tg-proxy-status--error';
+                statusEl.className = 'tg-proxy-status mt-1 tg-proxy-status--error';
                 statusEl.innerHTML = `
                     <div class="tg-proxy-status-title">连接失败</div>
                     <div class="tg-proxy-status-meta">${escapeHtml(e instanceof Error ? e.message : String(e || '未知错误'))}</div>
                 `;
             } finally {
-                if (btn) {
-                    btn.disabled = false;
-                    btn.textContent = '测试连通性';
-                }
+                button.disabled = false;
+                button.textContent = '测试连通性';
             }
         }
 
-        // 极影视库存索引：加载当前状态（条数 / 上次刷新时间 / 错误）。
+        // 保存成功后重新拉配置：密码不回填，靠 password_configured 更新「已保存」提示。
+        async function reloadMediaLibraries() {
+            try {
+                const cfg = await window.MediaHubApi.getJson('/get_settings');
+                renderMediaLibraries(cfg.media_libraries || []);
+            } catch (e) {
+                // 读不到就保留当前表单，别打断保存成功的提示。
+            }
+        }
+
+        // 模板 onclick 与 modules/app/boot.js 都在别的执行上下文里，显式挂到 window。
+        window.renderMediaLibraries = renderMediaLibraries;
+        window.reloadMediaLibraries = reloadMediaLibraries;
+        window.collectMediaLibraries = collectMediaLibraries;
+        window.addMediaLibrary = addMediaLibrary;
+        window.removeMediaLibrary = removeMediaLibrary;
+        window.syncMediaLibraryTypeHint = syncMediaLibraryTypeHint;
+        window.testMediaLibrary = testMediaLibrary;
+        window.loadJysInventoryStatus = loadJysInventoryStatus;
+        window.refreshJysInventory = refreshJysInventory;
+
+        // 影视库库存索引：加载当前状态（条数 / 上次刷新时间 / 错误 / 每个库的明细）。
         async function loadJysInventoryStatus() {
             const statusEl = document.getElementById('jys-inventory-status');
             if (!statusEl) return;
@@ -3762,11 +4081,20 @@
             if (lastRun) parts.push('上次刷新 ' + escapeHtml(lastRun));
             const refreshHours = Number(data.refresh_hours || 0);
             if (refreshHours > 0) parts.push('每 ' + refreshHours + ' 小时自动刷新');
+            const libraries = Array.isArray(data.libraries) ? data.libraries : [];
+            const libraryLine = libraries.length
+                ? libraries.map((lib) => escapeHtml(
+                    String(lib.name || '影视库') + ' ' + Number(lib.indexed || 0) + ' 条' +
+                    (Number(lib.seasons || 0) > 0 ? ' / ' + Number(lib.seasons || 0) + ' 季' : '') +
+                    (lib.enabled === false ? '（不参与）' : '')
+                )).join(' · ')
+                : '';
             statusEl.innerHTML = '<div class="tg-proxy-status-title">库存索引</div>' +
-                '<div class="tg-proxy-status-meta">' + escapeHtml(parts.join(' · ')) + '</div>';
+                '<div class="tg-proxy-status-meta">' + escapeHtml(parts.join(' · ')) + '</div>' +
+                (libraryLine ? '<div class="tg-proxy-status-note">' + libraryLine + '</div>' : '');
         }
 
-        // 极影视库存索引：手动刷新（拉全库重建本地索引，用于推荐页「已有」判重）。
+        // 影视库库存索引：手动刷新（逐库重建本地索引，用于推荐页「已有」判重）。
         async function refreshJysInventory() {
             const btn = document.getElementById('jys-inventory-refresh-btn');
             const statusEl = document.getElementById('jys-inventory-status');
@@ -3778,7 +4106,7 @@
             }
             statusEl.classList.remove('hidden');
             statusEl.className = 'mt-2 tg-proxy-status';
-            statusEl.innerHTML = '<div class="tg-proxy-status-title">正在拉取极影视全库…</div>';
+            statusEl.innerHTML = '<div class="tg-proxy-status-title">正在拉取所有启用的影视库…</div>';
             try {
                 const data = await window.MediaHubApi.postJson('/recommendation/inventory/refresh', {});
                 if (data && data.ok) {
