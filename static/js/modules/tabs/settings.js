@@ -24,6 +24,30 @@ let latestStorageState = {
     pendingPath: '',
 };
 let storageActionBusy = false;
+let settingsDirty = false;
+
+function syncSettingsDirtyUI() {
+    const hint = document.getElementById('settings-unsaved-hint');
+    const saveBtn = document.querySelector('#settings-section-navbar .settings-section-save-btn');
+    const dirty = !!settingsDirty;
+    if (hint) hint.classList.toggle('hidden', !dirty);
+    if (saveBtn) {
+        saveBtn.classList.toggle('has-unsaved', dirty);
+        saveBtn.setAttribute('aria-label', dirty ? '保存全部配置（有未保存的修改）' : '保存全部配置');
+    }
+}
+
+function markSettingsDirty() {
+    if (settingsDirty) return;
+    settingsDirty = true;
+    syncSettingsDirtyUI();
+}
+
+function clearSettingsDirty() {
+    if (!settingsDirty) return;
+    settingsDirty = false;
+    syncSettingsDirtyUI();
+}
 
 const SETTINGS_OPEN_SECTION_STORAGE_KEY = 'settings-open-section';
 const SETTINGS_OPEN_SECTION_ALL = 'all';
@@ -47,7 +71,7 @@ function setSettingsSectionOpen(card, open) {
     if (body) body.hidden = !nextOpen;
 }
 
-// 0.16.9 把「播放与点播」拆成「STRM 设置」和「Seerr 与极影视」，
+// 0.16.9 把「播放与点播」拆成「STRM 设置」和「Seerr 与影视库」，
 // 老版本记在 localStorage 里的 library 统一落到前一半，避免落到第一个分区。
 const SETTINGS_LEGACY_SECTION_KEYS = { library: 'strm' };
 
@@ -160,9 +184,11 @@ function buildSettingsSectionSummary(key) {
         case 'seerr': {
             const servarrConfigured = !!settingsValue('servarr_api_key') || !!latestSettingsSensitiveMeta.servarr_api_key;
             const bridgeOn = settingsChecked('emby_bridge_enabled');
+            const libraryCount = document.querySelectorAll('#media-library-list [data-media-library]').length;
             return [
                 servarrConfigured ? '点播接口已开启' : '点播接口未开启',
-                bridgeOn ? '极影视已启用' : '极影视未启用',
+                libraryCount ? `影视库 ${libraryCount} 个` : '未添加影视库',
+                bridgeOn ? 'Seerr 判重已开启' : 'Seerr 判重未开启',
             ].join(' · ');
         }
         case 'sources': {
@@ -192,14 +218,16 @@ function buildSettingsSectionSummary(key) {
                 : '代理未启用';
         }
         case 'system': {
-            const account = settingsValue('username') ? '账号已填' : '账号未填';
+            const accountName = String(settingsValue('username') || '').trim();
+            const account = accountName ? `账号 ${accountName}` : '账号未填';
             const secretConfigured = !!settingsValue('webhook_secret') || !!latestSettingsSensitiveMeta.webhook_secret;
             const dir = String(latestStorageState.dir || '').trim();
             let storage = '暂存目录读取中…';
             if (dir) {
                 const probe = latestStorageState.probe;
                 if (!probe?.ok) storage = '暂存目录不可用';
-                else storage = `${latestStorageState.isDefault ? '默认' : '自定义'}暂存 · 剩余 ${formatStorageBytes(probe.free_bytes)}`;
+                else if (String(latestStorageState.warning || '').trim()) storage = '暂存目录需注意';
+                else storage = `${latestStorageState.isDefault ? '默认暂存（config 卷）' : '自定义暂存'} · 剩余 ${formatStorageBytes(probe.free_bytes)}`;
             }
             return `${account} · ${secretConfigured ? '签名密钥已配置' : '签名密钥未配置'} · ${storage}`;
         }
@@ -264,10 +292,22 @@ export function initSettingsSectionNav() {
                 }
             });
         });
+        window.markSettingsDirty = markSettingsDirty;
         page.addEventListener('change', (event) => {
             if (!event.target || !event.target.closest('#page-settings')) return;
+            markSettingsDirty();
             refreshSettingsSectionSummaries();
         });
+        page.addEventListener('input', (event) => {
+            if (!event.target || !event.target.closest('#page-settings')) return;
+            markSettingsDirty();
+        });
+        window.addEventListener('beforeunload', (event) => {
+            if (!settingsDirty) return;
+            event.preventDefault();
+            event.returnValue = '';
+        });
+        syncSettingsDirtyUI();
 
         const remembered = readRememberedSettingsSection();
         if (remembered === SETTINGS_OPEN_SECTION_ALL) {
@@ -610,9 +650,6 @@ function collectSettingsPayload({
         'servarr_default_savepath',
         'servarr_movie_savepath',
         'servarr_tv_savepath',
-        'emby_bridge_upstream',
-        'emby_bridge_username',
-        'emby_bridge_password',
         'jys_inventory_refresh_hours'
     ];
     const sensitiveFieldSet = new Set(Array.isArray(sensitiveSettingFields) ? sensitiveSettingFields : []);
@@ -638,6 +675,8 @@ function collectSettingsPayload({
     cfg.subscription_magnet_offline_fallback = !!document.getElementById('subscription_magnet_offline_fallback')?.checked;
     cfg.emby_bridge_enabled = !!document.getElementById('emby_bridge_enabled')?.checked;
     cfg.emby_bridge_allow_public = !!document.getElementById('emby_bridge_allow_public')?.checked;
+    // 影视库列表由库卡片渲染，按 id 提交；密码留空表示沿用已保存的那份。
+    cfg.media_libraries = typeof collectMediaLibraries === 'function' ? collectMediaLibraries() : [];
     cfg.resource_favorite_dirs = collectResourceFavoriteDirs();
     cfg.scraper_noise_phrases = parseKeywordLines(document.getElementById('scraper_noise_phrases')?.value);
     cfg.scraper_standalone_noise_words = parseKeywordLines(document.getElementById('scraper_standalone_noise_words')?.value);
@@ -680,6 +719,11 @@ function collectSettingsPayload({
 
     const rawJysRefreshHours = parseInt(document.getElementById('jys_inventory_refresh_hours')?.value || '', 10);
     cfg.jys_inventory_refresh_hours = Math.min(720, Math.max(1, Number.isFinite(rawJysRefreshHours) ? rawJysRefreshHours : 24));
+
+    const rawCrossMaxConcurrent = parseInt(document.getElementById('cross_copy_max_concurrent')?.value || '', 10);
+    cfg.cross_copy_max_concurrent = Math.min(8, Math.max(1, Number.isFinite(rawCrossMaxConcurrent) ? rawCrossMaxConcurrent : 3));
+    const rawCrossDownloadParallel = parseInt(document.getElementById('cross_copy_download_parallel')?.value || '', 10);
+    cfg.cross_copy_download_parallel = Math.min(8, Math.max(1, Number.isFinite(rawCrossDownloadParallel) ? rawCrossDownloadParallel : 4));
 
     cfg.monitor_tasks = typeof getMonitorTasks === 'function' ? (getMonitorTasks() || []) : [];
 
@@ -1230,10 +1274,20 @@ export async function manualSign115({
     }
 }
 
+function revealGeneratedSecretInput(input) {
+    if (!input) return;
+    input.type = 'text';
+    const tools = input.parentElement?.querySelector('.settings-secret-tools');
+    const toggle = tools?.querySelector('[data-secret-action="toggle"]');
+    if (toggle) toggle.textContent = '隐藏';
+}
+
 export function generateWebhookSecret({ showToast } = {}) {
     const input = document.getElementById('webhook_secret');
     if (!input) return;
     input.value = randomAlphaNumericSecret(32);
+    revealGeneratedSecretInput(input);
+    markSettingsDirty();
     input.focus();
     input.select();
     if (typeof showToast === 'function') {
@@ -1245,6 +1299,8 @@ export function generateServarrApiKey({ showToast } = {}) {
     const input = document.getElementById('servarr_api_key');
     if (!input) return;
     input.value = randomAlphaNumericSecret(32);
+    revealGeneratedSecretInput(input);
+    markSettingsDirty();
     input.focus();
     input.select();
     if (typeof showToast === 'function') {
@@ -1274,7 +1330,7 @@ export function renderProviderAuthBlocks(cfg, sensitiveMeta) {
             ? ((!!sm[mixedUsernameKey] && !!sm[mixedPasswordKey]) || !!sm[cookieKey])
             : !!sm[cookieKey];
         const placeholder = p.auth_type === 'refresh_token'
-            ? (p.name === 'aliyun' ? '粘贴 access_token / refresh_token' : '粘贴 refresh_token')
+            ? (p.name === 'aliyun' ? '粘贴网页版 refresh_token（备用）' : '粘贴 refresh_token')
             : p.auth_type === 'password'
             ? '输入 ' + p.label + ' 账号'
             : p.auth_type === 'password_cookie'
@@ -1283,7 +1339,7 @@ export function renderProviderAuthBlocks(cfg, sensitiveMeta) {
 
         let authHint = '';
         if (p.auth_type === 'refresh_token' && p.name === 'aliyun') {
-            authHint = '<span class="text-xs text-slate-500">内置扫码授权后可自动填写（长期 access_token）；也可粘贴旧 refresh_token</span>';
+            authHint = '<span class="text-xs text-slate-500">粘贴网页版 refresh_token（备用）：保存后切回网页会话模式，支持分享转存</span>';
         } else if (p.auth_type === 'refresh_token') {
             authHint = '<a href="https://aliyuntoken.vercel.app/" target="_blank" class="text-xs text-blue-400 hover:text-blue-300">备用：用第三方工具获取 refresh_token（不推荐）</a>';
         } else if (p.auth_type === 'oauth2') {
@@ -1353,27 +1409,26 @@ export function renderProviderAuthBlocks(cfg, sensitiveMeta) {
                 '</div>' +
             '</div>'
             : p.name === 'aliyun'
-            ? '<div id="aliyun-oauth-wrap">' +
+            ? '<div id="aliyun-qr-wrap">' +
                 '<div class="flex items-center justify-between mb-2">' +
                     '<div class="flex items-center gap-2">' +
                         '<span class="text-[11px] leading-4 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">推荐</span>' +
-                        '<span class="text-sm font-medium text-slate-200">扫码授权</span>' +
+                        '<span class="text-sm font-medium text-slate-200">网页版扫码登录</span>' +
                     '</div>' +
-                    '<button type="button" id="aliyun-oauth-btn" onclick="startAliyunOAuth()" class="text-xs text-slate-200 hover:text-white bg-slate-700 hover:bg-slate-600 px-3 py-1 rounded-lg transition-colors">获取授权码</button>' +
+                    '<button type="button" id="aliyun-qr-btn" onclick="startAliyunQrLogin()" class="text-xs text-slate-200 hover:text-white bg-slate-700 hover:bg-slate-600 px-3 py-1 rounded-lg transition-colors">获取二维码</button>' +
                 '</div>' +
-                '<p class="text-[11px] leading-relaxed text-slate-500 mb-2">官方 OAuth 授权，扫码后自动写入长期 access_token，有效约 30 天，到期重扫一次即可。</p>' +
-                '<div class="flex items-center gap-2">' +
-                    '<input id="aliyun-oauth-code" class="flex-1 min-w-0 bg-slate-900 border-slate-700 rounded-xl p-3 text-sm font-mono" placeholder="粘贴授权码（code）" />' +
-                    '<button type="button" id="aliyun-oauth-bind-btn" onclick="bindAliyunCode()" class="shrink-0 text-xs text-slate-200 hover:text-white bg-slate-700 hover:bg-slate-600 px-3 py-2 rounded-lg transition-colors">绑定并保存</button>' +
+                '<p class="text-[11px] leading-relaxed text-slate-500 mb-2">用阿里云盘 App 扫码并确认，自动写入网页版 refresh_token：支持分享转存、自动续期，不会像开放平台授权那样 30 天过期。</p>' +
+                '<div id="aliyun-qr" class="hidden">' +
+                    '<div id="aliyun-qr-image" class="w-44 h-44 bg-white rounded-xl p-1 flex items-center justify-center overflow-hidden"></div>' +
+                    '<div id="aliyun-qr-status" class="text-xs text-slate-500 mt-2"></div>' +
                 '</div>' +
-                '<div id="aliyun-oauth-status" class="text-xs text-slate-500 mt-2"></div>' +
             '</div>'
             : '';
 
         const manualLabel = scanBlock
             ? '<div class="flex items-center gap-2 mb-1">' +
                 '<span class="text-[11px] leading-4 px-1.5 py-0.5 rounded bg-slate-700/40 text-slate-400 border border-slate-600">备用</span>' +
-                '<span class="text-xs text-slate-400">手动粘贴 ' + (p.name === 'aliyun' ? 'access_token / refresh_token' : 'Cookie') + '</span>' +
+                '<span class="text-xs text-slate-400">手动粘贴 ' + (p.name === 'aliyun' ? '网页版 refresh_token（支持分享转存）' : 'Cookie') + '</span>' +
               '</div>'
             : '';
 
@@ -1565,91 +1620,126 @@ async function finish115QrLogin(uid) {
     _pan115QrResetButton();
 }
 
-let _aliyunOAuthState = null;
+let _aliyunQrTimer = null;
+let _aliyunQrAttempts = 0;
+let _aliyunQrPolling = false;
 
-function setAliyunOAuthStatus(text, isError = false) {
-    const statusEl = document.getElementById('aliyun-oauth-status');
+function _aliyunQrSetStatus(text, isError = false) {
+    const statusEl = document.getElementById('aliyun-qr-status');
     if (statusEl) {
         statusEl.textContent = text;
-        statusEl.className = 'text-xs ' + (isError ? 'text-red-400' : 'text-slate-500');
+        statusEl.className = 'text-xs mt-2 ' + (isError ? 'text-red-400' : 'text-slate-500');
     }
 }
 
-async function startAliyunOAuth() {
-    const authBtn = document.getElementById('aliyun-oauth-btn');
-    if (authBtn) {
-        authBtn.disabled = true;
-        authBtn.innerText = '生成中…';
-    }
-    try {
-        const codeEl = document.getElementById('aliyun-oauth-code');
-        if (codeEl) codeEl.value = '';
-        const data = await window.MediaHubApi.getJson('/settings/providers/aliyun/oauth/start');
-        if (!data?.ok) throw new Error(data?.error || '获取授权失败');
-        _aliyunOAuthState = { state: data.state, code_verifier: data.code_verifier };
-        if (data.authorize_url) {
-            window.open(data.authorize_url, '_blank');
-        }
-        if (authBtn) {
-            authBtn.disabled = true;
-            authBtn.innerText = '已生成授权页';
-        }
-        setAliyunOAuthStatus('已在新窗口打开官方授权页，请扫码授权后复制授权码并粘贴到下方');
-    } catch (e) {
-        setAliyunOAuthStatus('✗ ' + (e?.message || e), true);
-        if (authBtn) {
-            authBtn.disabled = false;
-            authBtn.innerText = '获取授权码';
-        }
-    }
-}
-
-async function bindAliyunCode() {
-    const codeEl = document.getElementById('aliyun-oauth-code');
-    const code = String(codeEl?.value || '').trim();
-    const btn = document.getElementById('aliyun-oauth-bind-btn');
-    const authBtn = document.getElementById('aliyun-oauth-btn');
-    if (!code || !_aliyunOAuthState || !_aliyunOAuthState.code_verifier) {
-        setAliyunOAuthStatus('请先点击“获取授权码”并粘贴授权码', true);
-        return;
-    }
-    if (btn) {
-        btn.disabled = true;
-        btn.innerText = '绑定中…';
-    }
-    setAliyunOAuthStatus('正在换取访问凭证…');
-    try {
-        const data = await window.MediaHubApi.postJson('/settings/providers/aliyun/oauth/complete', {
-            state: _aliyunOAuthState.state,
-            code,
-            code_verifier: _aliyunOAuthState.code_verifier,
-        });
-        if (data?.ok) {
-            _aliyunOAuthState = null;
-            setAliyunOAuthStatus('✓ ' + (data.message || '授权成功，已保存访问凭证'));
-            if (typeof window.checkCookieHealthProvider === 'function') {
-                window.checkCookieHealthProvider('aliyun');
-            }
-            if (typeof window.renderProviderAuthBlocks === 'function' && typeof window.MediaHubApi === 'object') {
-                window.MediaHubApi.getJson('/get_settings').then((cfg) => {
-                    if (cfg && typeof window.renderProviderAuthBlocks === 'function') {
-                        window.renderProviderAuthBlocks(cfg, cfg.sensitive_configured || {});
-                    }
-                }).catch(() => {});
-            }
-        } else {
-            setAliyunOAuthStatus('✗ ' + (data?.error || '换取失败，请重试'), true);
-        }
-    } catch (e) {
-        setAliyunOAuthStatus('✗ ' + (e?.message || e), true);
-    }
+function _aliyunQrResetButton() {
+    const btn = document.getElementById('aliyun-qr-btn');
     if (btn) {
         btn.disabled = false;
-        btn.innerText = '绑定并保存';
+        btn.innerText = '获取二维码';
     }
-    if (authBtn) {
-        authBtn.disabled = false;
-        authBtn.innerText = '获取授权码';
+}
+
+function _aliyunQrStop() {
+    if (_aliyunQrTimer) {
+        clearInterval(_aliyunQrTimer);
+        _aliyunQrTimer = null;
+    }
+}
+
+async function startAliyunQrLogin() {
+    const wrap = document.getElementById('aliyun-qr');
+    const box = document.getElementById('aliyun-qr-image');
+    const btn = document.getElementById('aliyun-qr-btn');
+    if (!wrap || !box) return;
+    _aliyunQrStop();
+    _aliyunQrAttempts = 0;
+    _aliyunQrPolling = false;
+    if (btn) {
+        btn.disabled = true;
+        btn.innerText = '获取中…';
+    }
+    _aliyunQrSetStatus('正在获取二维码…');
+    wrap.classList.remove('hidden');
+    box.innerHTML = '';
+    try {
+        const data = await window.MediaHubApi.getJson('/settings/providers/aliyun/qrcode/start');
+        if (!data?.ok) throw new Error(data?.error || '获取二维码失败');
+        box.innerHTML = String(data.qr_svg || '');
+        _aliyunQrSetStatus('请使用阿里云盘 App 扫码，并在手机上确认登录');
+        _aliyunQrTimer = setInterval(() => pollAliyunQrLogin(data.t, data.ck, data.host), 2500);
+    } catch (e) {
+        _aliyunQrSetStatus('✗ 获取二维码失败：' + (e?.message || e), true);
+        _aliyunQrResetButton();
+    }
+}
+
+async function pollAliyunQrLogin(t, ck, host) {
+    if (_aliyunQrPolling || !_aliyunQrTimer) return;
+    _aliyunQrPolling = true;
+    _aliyunQrAttempts += 1;
+    try {
+        const data = await window.MediaHubApi.getJson(
+            '/settings/providers/aliyun/qrcode/status?t=' + encodeURIComponent(t) +
+            '&ck=' + encodeURIComponent(ck) +
+            '&host=' + encodeURIComponent(host || '')
+        );
+        if (!data?.ok) throw new Error(data?.error || '查询扫码状态失败');
+        const status = String(data.status || '');
+        if (status === 'waiting') {
+            _aliyunQrSetStatus('等待扫码…');
+        } else if (status === 'scanned') {
+            _aliyunQrSetStatus('已扫码，请在手机上确认登录…');
+        } else if (status === 'confirmed') {
+            _aliyunQrStop();
+            await finishAliyunQrLogin(data);
+            return;
+        } else if (status === 'expired') {
+            _aliyunQrStop();
+            _aliyunQrSetStatus('二维码已过期，请重新获取', true);
+            _aliyunQrResetButton();
+            return;
+        } else if (status === 'canceled') {
+            _aliyunQrStop();
+            _aliyunQrSetStatus('已取消扫码', true);
+            _aliyunQrResetButton();
+            return;
+        } else {
+            _aliyunQrStop();
+            _aliyunQrSetStatus('二维码状态异常，请重新获取', true);
+            _aliyunQrResetButton();
+            return;
+        }
+        if (_aliyunQrAttempts >= 80) {
+            _aliyunQrStop();
+            _aliyunQrSetStatus('二维码已超时，请重新获取', true);
+            _aliyunQrResetButton();
+        }
+    } catch (e) {
+        _aliyunQrStop();
+        _aliyunQrSetStatus('✗ ' + (e?.message || e), true);
+        _aliyunQrResetButton();
+    } finally {
+        _aliyunQrPolling = false;
+    }
+}
+
+async function finishAliyunQrLogin(data) {
+    const nickname = String(data?.nickname || '').trim();
+    const probeOk = data?.probe_ok !== false;
+    _aliyunQrSetStatus(
+        (probeOk ? '✓ ' : '⚠ ') + (data?.message || '扫码成功，已保存网页版凭证') + (nickname ? '（' + nickname + '）' : ''),
+        !probeOk
+    );
+    _aliyunQrResetButton();
+    // 后端登录成功时已自动启用阿里云盘，这里同步页面开关与 providerMeta，
+    // 免得紧接着去资源中心导入时仍按「未启用」判断。
+    const enabledEl = document.getElementById('provider_enabled_aliyun');
+    if (enabledEl) enabledEl.checked = true;
+    const aliyunMeta = (window.providerMeta || []).find(p => p && p.name === 'aliyun');
+    if (aliyunMeta) aliyunMeta.enabled = true;
+    if (typeof window.checkCookieHealthProvider === 'function') {
+        window.checkCookieHealthProvider('aliyun');
     }
 }
 
@@ -2112,6 +2202,9 @@ export async function saveSettings({
         if (typeof applySensitiveConfigMeta === 'function') {
             applySensitiveConfigMeta(nextSensitiveMeta);
         }
+        clearSettingsDirty();
+        if (typeof window.clearSettingSecretCache === 'function') window.clearSettingSecretCache();
+        if (typeof window.resetAutoFilledSettingSecrets === 'function') window.resetAutoFilledSettingSecrets();
         if (typeof showToast === 'function') {
             showToast('配置已保存', { tone: 'success', duration: 2400, placement: 'top-center' });
         }
@@ -2120,6 +2213,8 @@ export async function saveSettings({
         refreshSettingsSectionSummaries();
         // 刷新间隔改完，库存索引状态里的「每 N 小时自动刷新」要跟着变。
         if (typeof window.loadJysInventoryStatus === 'function') void window.loadJysInventoryStatus();
+        // 保存后重新拉一次配置，让库卡片的「密码已保存」提示更新（表单密码永远不回填）。
+        if (typeof window.reloadMediaLibraries === 'function') void window.reloadMediaLibraries();
         return true;
     }
 
@@ -2394,8 +2489,7 @@ if (typeof window !== 'undefined') {
     window.toggleProviderEnabled = toggleProviderEnabled;
     window.testProviderCookie = testProviderCookie;
     window.start115QrLogin = start115QrLogin;
-    window.startAliyunOAuth = startAliyunOAuth;
-    window.bindAliyunCode = bindAliyunCode;
+    window.startAliyunQrLogin = startAliyunQrLogin;
     window.copyProviderCredential = copyProviderCredential;
     window.renderCookieHealthBar = renderCookieHealthBar;
     window.loadStorageTempDir = loadStorageTempDir;
