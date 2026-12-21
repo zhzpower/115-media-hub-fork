@@ -5,13 +5,25 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from ..background import submit_background
-from ..config_runtime import build_public_settings_payload, merge_settings_preserve_sensitive
+from ..config_runtime import (
+    SecretNotRevealableError,
+    build_public_settings_payload,
+    merge_settings_preserve_sensitive,
+    read_sensitive_setting,
+)
 from ..core import *  # noqa: F401,F403
+from ..services.cross_copy_jobs import apply_cross_copy_runtime_config
 from ..http_utils import http_request_bytes
 from ..providers.registry import get_or_none as _get_provider_or_none
 from ..services import ai_match as ai_match_service
 from ..services import emby_bridge as emby_bridge_service
-from ..providers.aliyun_oauth import create_aliyun_oauth_session, exchange_aliyun_code
+from ..providers.aliyun_oauth import (
+    create_aliyun_oauth_session,
+    exchange_aliyun_code,
+    is_aliyun_access_token,
+)
+from ..providers.aliyun_qr import create_aliyun_qr_session, query_aliyun_qr_status
+from ..qr_svg import build_qr_svg
 from ..providers.pan115_qr import (
     build_115_qrcode_image_url,
     get_115_qr_apps,
@@ -36,6 +48,48 @@ from ..services.local_storage import (
 router = APIRouter()
 
 
+def _reset_aliyun_provider_auth_cache() -> None:
+    """阿里凭证变化后清掉 provider 内存缓存（旧 access_token / drive_id 不能沿用）。"""
+    provider = _get_provider_or_none("aliyun")
+    reset = getattr(provider, "reset_auth_cache", None) if provider is not None else None
+    if callable(reset):
+        try:
+            reset()
+        except Exception:
+            pass
+
+
+def _enable_aliyun_provider(cfg: Dict[str, Any]) -> None:
+    """阿里登录/授权成功后顺手打开「启用」开关。
+
+    阿里云盘默认不在自动启用的网盘里；用户主动扫码/授权就是明确要用它，
+    不自动打开的话资源中心跨盘保存和跨盘任务都会报「阿里云盘 未启用」。
+    """
+    enabled = cfg.get("provider_enabled")
+    enabled_map = dict(enabled) if isinstance(enabled, dict) else {}
+    enabled_map["aliyun"] = True
+    cfg["provider_enabled"] = enabled_map
+
+
+def _apply_aliyun_pasted_token_mode(merged_cfg: Dict[str, Any], incoming_payload: Dict[str, Any]) -> bool:
+    """按设置页手动粘贴的阿里凭证形态切换令牌模式，返回是否粘贴了新凭证。
+
+    旧扫码 access_token（JWT）→ 开放平台模式 + 30 天过期时间；
+    其余（网页版 refresh_token）→ 网页会话模式（支持分享转存、可自动刷新）。
+    不返回 False 时不清缓存；粘贴了（哪怕值相同）都按新凭证重置。
+    """
+    token = str(incoming_payload.get("aliyun_refresh_token", "") or "").strip()
+    if not token:
+        return False
+    if is_aliyun_access_token(token):
+        merged_cfg["aliyun_token_is_access"] = True
+        merged_cfg["aliyun_access_expires_at"] = time.time() + 30 * 86400
+    else:
+        merged_cfg["aliyun_token_is_access"] = False
+        merged_cfg["aliyun_access_expires_at"] = 0
+    return True
+
+
 async def _run_postsave_health_checks() -> None:
     try:
         await refresh_cookie_health_status(
@@ -56,6 +110,31 @@ async def _run_postsave_health_checks() -> None:
 async def get_settings_endpoint(request: Request) -> Dict[str, Any]:
     cfg = get_config()
     return build_public_settings_payload(cfg)
+
+
+@router.get("/settings/secret/{key}")
+async def get_setting_secret(key: str, request: Request) -> JSONResponse:
+    """按字段名读取单个已保存的敏感配置（设置页「显示 / 复制」按钮用）。
+
+    ``/get_settings`` 仍然把所有敏感值置空，只有这里按需返回单个字段；白名单
+    由 ``read_sensitive_setting`` 控制，管理密码等哈希字段不可查看。
+    """
+    cfg = get_config()
+    library_id = str(request.query_params.get("library_id") or "").strip()
+    try:
+        value = read_sensitive_setting(cfg, key, library_id=library_id)
+    except SecretNotRevealableError as exc:
+        return JSONResponse(status_code=403, content={"ok": False, "error": str(exc)})
+    except KeyError:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "不支持的密钥字段"})
+    return JSONResponse(
+        content={
+            "ok": True,
+            "key": str(key or ""),
+            "value": value,
+            "configured": bool(str(value or "").strip()),
+        }
+    )
 
 
 @router.get("/version")
@@ -88,8 +167,20 @@ async def save_settings_endpoint(request: Request) -> Dict[str, Any]:
         normalize_subscription_task(task)
         for task in subscription_tasks_payload
     ]
+    # 设置页手动粘贴阿里凭证时按凭证形态切换令牌模式：旧扫码 access_token（JWT）仍是
+    # 开放平台模式，其余按网页版 refresh_token 保存（支持分享转存、可自动刷新）。
+    # 否则之前点过扫码授权后 aliyun_token_is_access 残留 true，粘贴 refresh_token 会被
+    # 当成 access_token 直接发出去。
+    aliyun_token_pasted = _apply_aliyun_pasted_token_mode(merged_cfg, incoming_payload)
     save_config(merged_cfg)
+    if aliyun_token_pasted:
+        _reset_aliyun_provider_auth_cache()
     saved_cfg = get_config()
+    # 跨盘复制并发（全局任务数 / 单任务下载并行）保存即生效；调大时顺手补派发排队任务。
+    try:
+        apply_cross_copy_runtime_config(saved_cfg)
+    except Exception:
+        pass
     for provider_name in get_enabled_cookie_health_providers(saved_cfg):
         p = _get_provider_or_none(provider_name)
         if p and p.is_configured(saved_cfg):
@@ -286,19 +377,35 @@ async def test_ai_match(request: Request) -> JSONResponse:
 
 @router.post("/settings/emby_bridge/test")
 async def test_emby_bridge(request: Request) -> JSONResponse:
-    """测试极影视地址 + 媒体库账号密码是否可用（只读：登录一次 + 列一次库）。
+    """测试某个影视库的地址 + 账号密码是否可用（只读：登录一次 + 列一次库）。
 
-    直接用当前表单里的值测，不必先保存；密码留空时沿用已保存的那份。
+    直接用表单里的值测，不必先保存；密码留空时按 ``library_id`` 沿用已保存的那份。
+    兼容旧的 ``emby_bridge_*`` 字段名，避免浏览器缓存旧页面时接口直接 400。
     """
     incoming = await request.json()
-    incoming_payload = incoming if isinstance(incoming, dict) else {}
-    cfg = normalize_config(merge_settings_preserve_sensitive(get_config(), incoming_payload))
+    payload = incoming if isinstance(incoming, dict) else {}
+    cfg = get_config()
+    libraries = media_libraries_from_config(cfg)
+    library_id = str(payload.get("library_id", "") or "").strip()
+    target = next((lib for lib in libraries if lib.get("id") == library_id), None) or {}
+
+    upstream = str(payload.get("upstream", "") or payload.get("emby_bridge_upstream", "") or "").strip()
+    username = str(payload.get("username", "") or payload.get("emby_bridge_username", "") or "").strip()
+    password = str(payload.get("password", "") or payload.get("emby_bridge_password", "") or "")
+    if target:
+        upstream = upstream or str(target.get("upstream", "") or "")
+        username = username or str(target.get("username", "") or "")
+        if not password:
+            password = str(target.get("password", "") or "")
+    elif not password:
+        # 老页面缓存仍在提交 emby_bridge_* 字段：密码留空时沿用老的已保存密码。
+        password = str(cfg.get("emby_bridge_password", "") or "")
     try:
         result = await asyncio.to_thread(
             emby_bridge_service.test_connection,
-            str(cfg.get("emby_bridge_upstream", "") or ""),
-            str(cfg.get("emby_bridge_username", "") or ""),
-            str(cfg.get("emby_bridge_password", "") or ""),
+            upstream,
+            username,
+            password,
         )
     except Exception as exc:
         return JSONResponse(status_code=400, content={"ok": False, "msg": str(exc)})
@@ -522,7 +629,9 @@ async def post_aliyun_oauth_complete(request: Request) -> JSONResponse:
         cfg["aliyun_refresh_token"] = refresh_token
         cfg["aliyun_token_is_access"] = False
         cfg["aliyun_access_expires_at"] = 0
+    _enable_aliyun_provider(cfg)
     save_config(cfg)
+    _reset_aliyun_provider_auth_cache()
 
     provider = _get_provider_or_none("aliyun")
     probe_ok = False
@@ -539,6 +648,70 @@ async def post_aliyun_oauth_complete(request: Request) -> JSONResponse:
         "ok": True,
         "probe_ok": probe_ok,
         "message": "阿里云盘授权成功，已保存访问凭证" + ("，连接检测成功" if probe_ok else "，连接检测失败，请检查"),
+    })
+
+
+@router.get("/settings/providers/aliyun/qrcode/start")
+async def get_aliyun_qrcode_start(request: Request) -> JSONResponse:
+    """网页版扫码登录第一步：生成二维码会话并返回内联 SVG。"""
+    try:
+        session = await asyncio.to_thread(create_aliyun_qr_session)
+        qr_svg = build_qr_svg(session["code_content"])
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    return JSONResponse(content={
+        "ok": True,
+        "host": session["host"],
+        "t": session["t"],
+        "ck": session["ck"],
+        "qr_svg": qr_svg,
+    })
+
+
+@router.get("/settings/providers/aliyun/qrcode/status")
+async def get_aliyun_qrcode_status(request: Request) -> JSONResponse:
+    """网页版扫码登录第二步：轮询状态；确认后直接保存 refresh_token（网页会话模式）。"""
+    token_t = request.query_params.get("t", "").strip()
+    token_ck = request.query_params.get("ck", "").strip()
+    host = request.query_params.get("host", "").strip()
+    if not token_t or not token_ck:
+        return JSONResponse(content={"ok": False, "error": "缺少二维码参数"})
+    try:
+        result = await asyncio.to_thread(query_aliyun_qr_status, token_t, token_ck, host)
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
+    status = str(result.get("status", "") or "")
+    if status != "confirmed":
+        payload = {"ok": True, "status": status}
+        if result.get("raw_status"):
+            payload["raw_status"] = result["raw_status"]
+        return JSONResponse(content=payload)
+
+    refresh_token = str(result.get("refresh_token", "") or "").strip()
+    cfg = get_config()
+    cfg["aliyun_refresh_token"] = refresh_token
+    cfg["aliyun_token_is_access"] = False
+    cfg["aliyun_access_expires_at"] = 0
+    _enable_aliyun_provider(cfg)
+    save_config(cfg)
+    _reset_aliyun_provider_auth_cache()
+
+    provider = _get_provider_or_none("aliyun")
+    probe_ok = False
+    if provider is not None:
+        try:
+            probe_ok = await asyncio.to_thread(provider.probe_connectivity, refresh_token)
+        except Exception:
+            probe_ok = False
+    mark_cookie_health_checking("aliyun", trigger="qrcode_login")
+    submit_background(_run_postsave_health_checks, label="postsave-health-checks")
+    return JSONResponse(content={
+        "ok": True,
+        "status": "confirmed",
+        "probe_ok": probe_ok,
+        "nickname": str(result.get("nickname", "") or "").strip(),
+        "message": "阿里云盘网页版登录成功，已保存 refresh_token"
+        + ("，连接检测成功" if probe_ok else "，连接检测失败，请检查"),
     })
 
 
