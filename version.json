@@ -1,8 +1,8 @@
 {
-  "version": "0.16.22",
-  "buildDate": "2026-12-02T19:20:00+08:00",
+  "version": "0.16.25",
+  "buildDate": "2026-12-21T03:15:00+08:00",
   "notes": [
-    "订阅运行记录改 5 条每页翻页，并支持长期保留/定时清理；极影视库存索引的刷新间隔可在设置页填；任务卡片右侧按钮与标题块垂直居中"
+    "阿里云盘登录改为内置网页版扫码（能保存分享），扫码后自动启用；阿里分享可保存到 115 并支持跨盘保存、资源中心 / 文件管理 / 订阅阿里补源；修复资源中心浏览阿里分享目录和跨盘导入"
   ],
   "changelogUrl": "https://github.com/xianer235/115-media-hub/blob/main/CHANGELOG.md",
   "projectUrl": "https://github.com/xianer235/115-media-hub"
